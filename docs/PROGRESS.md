@@ -17,7 +17,17 @@ Status: implemented and tested. Awaiting owner approval. Architecture: Amendment
 - Evidence: `npm test` 10 files, 84 tests, including `tests/host-e2e.test.ts` (real CLI processes: host, join by link, MCP both ways, host killed and restarted, address change, impostor server refused, leave and rejoin). `npm run test:firebase` 21 tests. Lint clean.
 - Not verified: a real cloudflared or ngrok tunnel (a fake tunnel client is tested), a second physical laptop, macOS or Linux.
 
-Next (not started): Step 2 Google sign-in (needs the owner's Firebase project); later, successor handover and takeover plus the encrypted Firebase backup.
+## Phase 2b Step 2: Google sign-in and join by code
+
+Status: implemented. Emulator-tested. Production sign-in waits for the owner's Firebase config. Decisions: `docs/adr/0004-google-signin-registry.md`. Setup: `docs/firebase-setup.md`.
+
+- `hivelink login` (browser Google sign-in, one login for all hosts). `hivelink host` verifies Google ID tokens without admin keys and publishes its address and join codes to a rules-protected Firestore registry.
+- `hivelink join <code>` with only the code. `hivelink reconnect` with no arguments follows a moved host.
+- Server identity is now cryptographic (Ed25519 signature over a nonce). This fixes the Step 1 check, which could be spoofed.
+- Evidence: `npm test` 85 tests; `npm run test:firebase` 27 tests, including registry rules and Google host mode end to end on emulators. Lint clean.
+- Not verified: the real Google popup, production token verification, a real tunnel, a second laptop.
+
+Later: successor handover and takeover, and the encrypted Firebase backup.
 
 ## Architecture amendments
 
