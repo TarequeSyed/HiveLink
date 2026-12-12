@@ -1,0 +1,8 @@
+{
+  "name": "@hivelink/cli",
+  "version": "0.0.0",
+  "type": "module",
+  "bin": { "hivelink": "dist/bin.js" },
+  "main": "dist/index.js",
+  "dependencies": { "@hivelink/protocol": "*", "@hivelink/server": "*", "commander": "^14.0.0" }
+}

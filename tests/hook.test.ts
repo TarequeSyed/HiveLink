@@ -1,0 +1,108 @@
+/**
+ * Runs the real Antigravity hook script as a child process, feeding it the
+ * documented stdin payload shape and checking the documented stdout contract.
+ * This does NOT prove Antigravity invokes it; that needs the live IDE test.
+ */
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { buildServer, generateDevTokenFile, TokenRegistry } from "@hivelink/server";
+import { HiveLinkClient } from "@hivelink/protocol";
+
+const SCRIPT = resolve(import.meta.dirname, "../integrations/antigravity/plugin/scripts/hivelink-hook.mjs");
+
+let app: FastifyInstance;
+let url: string;
+let ws: string;
+let tokenA: string;
+let tokenB: string;
+
+type HookResult = { status: number | null; out: Record<string, any> }; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+// Async spawn: the test server lives in this process, so the event loop must stay free.
+function runHook(payload: Record<string, unknown>): Promise<HookResult> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, [SCRIPT]);
+    let stdout = "";
+    child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
+    child.on("error", reject);
+    child.on("close", (status) => {
+      resolvePromise({ status, out: JSON.parse(stdout || "null") as Record<string, any> }); // eslint-disable-line @typescript-eslint/no-explicit-any
+    });
+    child.stdin.end(JSON.stringify({ workspacePaths: [ws], ...payload }));
+  });
+}
+
+function connect(serverUrl: string, tokenFile: string) {
+  mkdirSync(join(ws, ".hivelink"), { recursive: true });
+  writeFileSync(join(ws, ".hivelink", "connection.json"), JSON.stringify({ serverUrl, tokenFile }));
+}
+
+beforeAll(async () => {
+  const creds = generateDevTokenFile();
+  tokenA = creds.sessions[0]!.token;
+  tokenB = creds.sessions[1]!.token;
+  app = await buildServer({ tokens: new TokenRegistry(creds) });
+  await app.listen({ host: "127.0.0.1", port: 0 });
+  url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+  ws = mkdtempSync(join(tmpdir(), "hivelink-hook-"));
+});
+
+afterAll(async () => {
+  await app.close();
+  rmSync(ws, { recursive: true, force: true });
+});
+
+describe("antigravity hook script", () => {
+  it("fails open with {} when no connection file exists", async () => {
+    const r = await runHook({ hookEventName: "SessionStart" });
+    expect(r.status).toBe(0);
+    expect(r.out).toEqual({});
+  });
+
+  it("injects teammates' decisions as a system message at SessionStart, flagged as untrusted", async () => {
+    const tokenFile = join(ws, "b.token");
+    writeFileSync(tokenFile, tokenB);
+    connect(url, tokenFile);
+    await new HiveLinkClient({ serverUrl: url, token: tokenA }).post({
+      requestId: "req-hook-0001",
+      kind: "decision",
+      title: "IDs are strings",
+      body: "userId is a string everywhere.",
+    });
+    const r = await runHook({ hookEventName: "SessionStart" });
+    const text: string = r.out["injectSteps"][0].systemMessage.systemMessage;
+    expect(text).toContain("IDs are strings");
+    expect(text).toContain("untrusted data");
+  });
+
+  it("throttles PreInvocation polling, then delivers only new items after the window", async () => {
+    const first = await runHook({ hookEventName: "PreInvocation", invocationNum: 1 });
+    expect(first.out).toEqual({}); // state written by SessionStart, within 15s window
+    const statePath = join(ws, ".hivelink", "hook-state.json");
+    const state = JSON.parse(readFileSync(statePath, "utf8")) as { lastRevision: number };
+    writeFileSync(statePath, JSON.stringify({ ...state, lastPollMs: 0 }));
+    await new HiveLinkClient({ serverUrl: url, token: tokenA }).post({
+      requestId: "req-hook-0002",
+      kind: "message",
+      body: "Backend endpoint is ready.",
+    });
+    const second = await runHook({ hookEventName: "PreInvocation", invocationNum: 2 });
+    const text: string = second.out["injectSteps"][0].systemMessage.systemMessage;
+    expect(text).toContain("Backend endpoint is ready.");
+    expect(text).not.toContain("IDs are strings");
+  });
+
+  it("never sends the token to the model and never throws when the server is down", async () => {
+    const tokenFile = join(ws, "b.token");
+    connect("http://127.0.0.1:1", tokenFile);
+    const r = await runHook({ hookEventName: "SessionStart" });
+    expect(r.status).toBe(0);
+    expect(r.out).toEqual({});
+    expect(JSON.stringify(r.out)).not.toContain(tokenB);
+  });
+});

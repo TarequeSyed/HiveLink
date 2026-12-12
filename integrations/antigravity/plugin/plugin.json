@@ -1,0 +1,11 @@
+{
+  "name": "hivelink",
+  "displayName": "HiveLink",
+  "version": "0.0.1",
+  "description": "Phase 1 development plugin: shared project context for teammates' coding agents through HiveLink.",
+  "suggestedPrompts": [
+    "Show the HiveLink room status and published decisions",
+    "Publish our API naming decision to HiveLink"
+  ],
+  "license": "UNLICENSED"
+}
