@@ -3,14 +3,8 @@ import { z } from "zod";
 /** Protocol version. Bump when wire shapes change incompatibly. */
 export const PROTOCOL_VERSION = 1;
 
-export const LIMITS = {
-  bodyMaxChars: 8000,
-  titleMaxChars: 200,
-  pageDefault: 50,
-  pageMax: 200,
-  requestIdMin: 8,
-  requestIdMax: 128,
-} as const;
+import { LIMITS } from "./limits.js";
+export { LIMITS };
 
 export const ERROR_CODES = [
   "UNAUTHENTICATED",
@@ -19,6 +13,9 @@ export const ERROR_CODES = [
   "INVALID_INPUT",
   "STALE_REVISION",
   "RATE_LIMITED",
+  "CONFLICT",
+  "REPO_MISMATCH",
+  "OFFLINE",
   "INTERNAL",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -121,3 +118,16 @@ export function redactSecrets(text: string): string {
   return out;
 }
 export { HiveLinkClient, type ClientOptions } from "./client.js";
+export * from "./rooms.js";
+import { RoomEventSchema } from "./rooms.js";
+
+/** A room event as delivered on the stream and by GET /v1/events. Messages and decisions carry their item. */
+export const StreamEventSchema = RoomEventSchema.extend({ item: ItemSchema.optional() });
+export type StreamEvent = z.infer<typeof StreamEventSchema>;
+export const ListStreamEventsResponseSchema = z.object({
+  events: z.array(StreamEventSchema),
+  revision: z.number().int().nonnegative(),
+  hasMore: z.boolean(),
+});
+export type ListStreamEventsResponse = z.infer<typeof ListStreamEventsResponseSchema>;
+export * from "./repo.js";

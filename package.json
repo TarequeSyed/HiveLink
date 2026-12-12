@@ -4,18 +4,29 @@
   "version": "0.0.0",
   "description": "HiveLink: Many agents. One shared mind.",
   "type": "module",
-  "engines": { "node": ">=20" },
-  "workspaces": ["packages/*", "apps/*", "tests"],
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*",
+    "tests"
+  ],
   "scripts": {
     "build": "tsc -b",
     "lint": "eslint .",
     "test": "npm run build && vitest run",
-    "clean": "tsc -b --clean"
+    "clean": "tsc -b --clean",
+    "emulators": "firebase emulators:start --only auth,firestore,database --project demo-hivelink",
+    "server:dev": "node scripts/server-dev.mjs",
+    "test:firebase": "npm run build && firebase emulators:exec --only auth,firestore,database --project demo-hivelink \"vitest run --config vitest.firebase.config.ts\""
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
     "@types/node": "^22.10.0",
+    "@types/ws": "^8.18.2",
     "eslint": "^9.39.0",
+    "firebase-tools": "^15.39.0",
     "typescript": "~5.9.0",
     "typescript-eslint": "^8.46.0",
     "vitest": "^5.1.2"

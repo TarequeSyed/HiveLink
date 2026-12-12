@@ -3,7 +3,20 @@
   "version": "0.0.0",
   "type": "module",
   "main": "dist/index.js",
+  "bin": { "hivelink-server": "dist/bin.js" },
   "types": "dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
-  "dependencies": { "@hivelink/protocol": "*", "fastify": "^5.6.0", "zod": "^4.1.0", "@fastify/rate-limit": "^10.3.0" }
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@fastify/rate-limit": "^10.3.0",
+    "@fastify/websocket": "^11.3.8",
+    "@hivelink/protocol": "*",
+    "fastify": "^5.6.0",
+    "firebase-admin": "^14.6.0",
+    "zod": "^4.1.0"
+  }
 }

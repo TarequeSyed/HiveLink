@@ -2,25 +2,20 @@
 
 ## Phase 1: Foundations and Antigravity feasibility
 
-Status: implemented. Live-verified with the Antigravity CLI and the Antigravity IDE (two windows). Awaiting owner approval.
+Status: complete, approved. Live-verified with the Antigravity CLI and the Antigravity IDE (two windows). Details: `docs/antigravity-feasibility.md`.
 
-Done and evidenced:
-- Monorepo, shared protocol, Fastify server (in-memory `RoomStore`), stdio MCP adapter, CLI, Antigravity plugin (rules, hooks).
-- `npm run build`, `npm run lint`, `npm test` pass (4 test files, 28 tests).
-- Simulated: two MCP SDK clients exchange a decision and a message. Wrong-room, missing-token and invalid-token requests are rejected.
-- Live (Antigravity CLI 1.5.29, 2026-12-12): two conversations with distinct identities (`sess-ada-1`, `sess-bo-1`) in one room exchanged messages in both directions through MCP. Hook injection was observed at SessionStart, on resume of an idle conversation, and mid-turn in an active conversation. Idle sessions received nothing until resumed. Details: `docs/antigravity-feasibility.md`.
-- The live test found and fixed 3 hook defects: the cursor skipped pre-start messages, a truncated page skipped items, and the global plugin wrote files into unrelated workspaces. Regression tests were added and shown to fail on the old code.
-- Antigravity config restored byte-identical to the backup after the test.
+## Phase 2: Room management, CLI and local daemon
 
-- IDE (2026-12-12): two windows, Ada and Bo in one room. Messages went both ways through MCP. Hook delivery was confirmed at SessionStart and on a follow-up turn, and an idle conversation received nothing. Both IDE agents quoted the injected update before calling any tool.
+Status: implemented and tested on the Firebase emulators. Awaiting owner approval. Details and gate evidence: `docs/phase2.md`. Decisions: `docs/adr/0002-phase2-firebase-daemon.md`.
 
-Carry into Phase 2:
-- Key the hook cursor per conversation, or move it into the local daemon.
-- Onboarding should offer a scoped `mcp(hivelink-*/*)` permission rule.
-- IDE MCP config is global and has no `roots`: bind identity per workspace through the adapter `cwd` and `.hivelink/`.
-- The IDE starts 3 adapter processes per server per window: share one daemon connection.
-- Do not re-inject a session's own items.
+- Firebase storage behind a `Store` interface (Firestore for durable state, Realtime Database for presence), with an in-memory implementation. Both pass one contract suite.
+- Rooms, members, roles, invites (hashed, expiring, revocable, limited uses, rate-limited), agent sessions (hashed, expiring, revocable), audit log, repository identity checks.
+- CLI: login (emulator), create, join, status, invite, revoke-session, remove-member, reconnect, leave, logout, daemon, setup antigravity, server.
+- Local daemon: one stream per room, heartbeats, reconnect with resume by revision, loopback API with token, Host and Origin checks. The MCP adapter and hook go through it (identity per workspace, one connection, cursor per conversation, own items not re-injected).
+- Evidence: `npm test` 56 tests, `npm run test:firebase` 21 tests (including the end-to-end gate with a real server restart), lint clean.
+
+Not done or not verified (see `docs/phase2.md`): production Google sign-in; a live IDE re-test of the daemon-based adapter and hook; multi-instance server.
 
 ## Architecture amendments
 
-- Amendment 1: Firebase (Auth, Firestore, Realtime Database, Admin SDK) replaces PostgreSQL and Drizzle from Phase 2. Recorded in `HiveLink_MASTER_PROMPT.md`. Phase 1 is unchanged.
+- Amendment 1: Firebase (Auth, Firestore, Realtime Database, Admin SDK) replaces PostgreSQL and Drizzle from Phase 2. Recorded in `HiveLink_MASTER_PROMPT.md`.

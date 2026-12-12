@@ -14,10 +14,10 @@ export default tseslint.config(
       "@typescript-eslint/no-floating-promises": "error",
     },
   },
-  { files: ["**/*.js", "**/*.mjs", "vitest.config.ts"], ...tseslint.configs.disableTypeChecked },
+  { files: ["**/*.js", "**/*.mjs", "vitest.config.ts", "vitest.firebase.config.ts"], ...tseslint.configs.disableTypeChecked },
   {
-    files: ["integrations/**/*.mjs"],
-    languageOptions: { globals: { process: "readonly", Buffer: "readonly", fetch: "readonly", AbortSignal: "readonly" } },
+    files: ["integrations/**/*.mjs", "scripts/**/*.mjs"],
+    languageOptions: { globals: { process: "readonly", Buffer: "readonly", fetch: "readonly", AbortSignal: "readonly", URLSearchParams: "readonly" } },
   },
   {
     // Test code reads untyped JSON from HTTP responses; explicit `any` stays forbidden.

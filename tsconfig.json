@@ -2,6 +2,7 @@
   "files": [],
   "references": [
     { "path": "packages/protocol" },
+    { "path": "packages/local-daemon" },
     { "path": "packages/mcp-server" },
     { "path": "apps/server" },
     { "path": "apps/cli" },

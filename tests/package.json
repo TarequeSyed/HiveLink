@@ -1,1 +1,1 @@
-{ "name": "@hivelink/tests", "version": "0.0.0", "private": true, "type": "module" }
+{ "name": "@hivelink/tests", "version": "0.0.0", "private": true, "type": "module", "dependencies": { "ws": "^8.18.0" } }

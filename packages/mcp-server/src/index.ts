@@ -36,8 +36,17 @@ async function guarded(fn: () => Promise<Record<string, unknown>>): Promise<Call
  * the credential held by the client; tool arguments can never choose a room or
  * a user. None of the tools executes commands or touches the filesystem.
  */
-export function createHiveLinkMcpServer(client: HiveLinkClient): McpServer {
+export type ClientProvider = HiveLinkClient | (() => HiveLinkClient | Promise<HiveLinkClient>);
+
+export function createHiveLinkMcpServer(provider: ClientProvider): McpServer {
   const server = new McpServer({ name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION });
+  const get = async () => (typeof provider === "function" ? provider() : provider);
+  const client = {
+    status: async () => (await get()).status(),
+    post: async (i: Parameters<HiveLinkClient["post"]>[0]) => (await get()).post(i),
+    list: async (q: Parameters<HiveLinkClient["list"]>[0]) => (await get()).list(q),
+    heartbeat: async (s?: string) => (await get()).heartbeat(s),
+  };
 
   server.registerTool(
     "get_room_status",
@@ -133,6 +142,17 @@ export function createHiveLinkMcpServer(client: HiveLinkClient): McpServer {
         ]);
         return { notice: DATA_NOTICE, room: status, decisions };
       }),
+  );
+
+  server.registerTool(
+    "report_agent_status",
+    {
+      title: "Report agent status",
+      description:
+        "Reports a short, explicit status for this agent session (for example: planning, implementing TASK-1, blocked). Teammates see it next to your presence. Do not include secrets.",
+      inputSchema: { status: z.string().min(1).max(120) },
+    },
+    ({ status }) => guarded(async () => ({ reported: status, ...(await client.heartbeat(status)) })),
   );
 
   return server;

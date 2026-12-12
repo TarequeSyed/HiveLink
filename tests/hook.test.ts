@@ -1,151 +1,89 @@
 /**
- * Runs the real Antigravity hook script as a child process, feeding it the
- * documented stdin payload shape and checking the documented stdout contract.
- * This does NOT prove Antigravity invokes it; that needs the live IDE test.
+ * Runs the real Antigravity hook script as a child process with the documented
+ * stdin payload, against a real daemon. This does NOT prove Antigravity runs it;
+ * that was verified live in Phase 1 for the previous hook version.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { FastifyInstance } from "fastify";
-import { buildServer, generateDevTokenFile, TokenRegistry } from "@hivelink/server";
-import { HiveLinkClient } from "@hivelink/protocol";
+import { CredentialStore, Daemon, writeProjectConfig } from "@hivelink/local-daemon";
+import { harness, twoPersonRoom, waitFor, type Harness } from "./helpers.js";
 
 const SCRIPT = resolve(import.meta.dirname, "../integrations/antigravity/plugin/scripts/hivelink-hook.mjs");
+let h: Harness;
+let dir: string;
+let boHome: string;
+let boWs: string;
+let d: Daemon;
+let ids: Awaited<ReturnType<typeof twoPersonRoom>>;
 
-let app: FastifyInstance;
-let url: string;
-let ws: string;
-let tokenA: string;
-let tokenB: string;
-
-type HookResult = { status: number | null; out: Record<string, any> }; // eslint-disable-line @typescript-eslint/no-explicit-any
-
-// Async spawn: the test server lives in this process, so the event loop must stay free.
-function runHook(payload: Record<string, unknown>): Promise<HookResult> {
+type HookOut = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+function runHook(payload: Record<string, unknown>, home = boHome): Promise<HookOut> {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [SCRIPT]);
+    const child = spawn(process.execPath, [SCRIPT], { env: { ...process.env, HIVELINK_HOME: home } });
     let stdout = "";
-    child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
+    child.stdout.on("data", (b: Buffer) => (stdout += b.toString()));
     child.on("error", reject);
-    child.on("close", (status) => {
-      resolvePromise({ status, out: JSON.parse(stdout || "null") as Record<string, any> }); // eslint-disable-line @typescript-eslint/no-explicit-any
-    });
-    child.stdin.end(JSON.stringify({ workspacePaths: [ws], ...payload }));
+    child.on("close", () => resolvePromise(JSON.parse(stdout || "null") as HookOut));
+    child.stdin.end(JSON.stringify(payload));
   });
 }
-
-function connect(serverUrl: string, tokenFile: string) {
-  mkdirSync(join(ws, ".hivelink"), { recursive: true });
-  writeFileSync(join(ws, ".hivelink", "connection.json"), JSON.stringify({ serverUrl, tokenFile }));
-}
+const text = (o: HookOut): string => String(o["injectSteps"]?.[0]?.systemMessage?.systemMessage ?? "");
 
 beforeAll(async () => {
-  const creds = generateDevTokenFile();
-  tokenA = creds.sessions[0]!.token;
-  tokenB = creds.sessions[1]!.token;
-  app = await buildServer({ tokens: new TokenRegistry(creds) });
-  await app.listen({ host: "127.0.0.1", port: 0 });
-  url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
-  ws = mkdtempSync(join(tmpdir(), "hivelink-hook-"));
+  dir = mkdtempSync(join(tmpdir(), "hivelink-hook-"));
+  h = await harness({}, true);
+  ids = await twoPersonRoom(h);
+  boHome = join(dir, "bo-home");
+  boWs = join(dir, "bo-ws");
+  mkdirSync(join(boWs, "src"), { recursive: true });
+  writeProjectConfig(boWs, { format_version: 1, serverUrl: h.url!, roomId: ids.roomId, project: "Marklab" });
+  new CredentialStore(boHome).setSession({ serverUrl: h.url!, roomId: ids.roomId, roomName: "Marklab", sessionId: ids.bo.sessionId, token: ids.bo.token, expiresAt: "2099-01-01T00:00:00Z", revoked: false });
+  d = new Daemon({ home: boHome, port: 0 });
+  await d.start();
+  await waitFor(() => d.status()[0]?.state === "online");
 });
 
 afterAll(async () => {
-  await app.close();
-  rmSync(ws, { recursive: true, force: true });
+  await d.stop();
+  await h.app.close();
+  rmSync(dir, { recursive: true, force: true });
 });
 
-describe("antigravity hook script", () => {
-  it("fails open with {} and creates no files in a workspace that is not connected", async () => {
-    const r = await runHook({ hookEventName: "SessionStart" });
-    expect(r.status).toBe(0);
-    expect(r.out).toEqual({});
-    // The plugin is installed globally, so it must not touch unrelated workspaces.
-    expect(existsSync(join(ws, ".hivelink"))).toBe(false);
+describe("antigravity hook (daemon mode)", () => {
+  it("does nothing and creates no files in a workspace that is not a HiveLink project", async () => {
+    const plain = join(dir, "plain");
+    mkdirSync(plain);
+    expect(await runHook({ hookEventName: "SessionStart", workspacePaths: [plain], conversationId: "c0" })).toEqual({});
+    expect(existsSync(join(plain, ".hivelink"))).toBe(false);
   });
 
-  it("injects teammates' decisions as a system message at SessionStart, flagged as untrusted", async () => {
-    const tokenFile = join(ws, "b.token");
-    writeFileSync(tokenFile, tokenB);
-    connect(url, tokenFile);
-    await new HiveLinkClient({ serverUrl: url, token: tokenA }).post({
-      requestId: "req-hook-0001",
-      kind: "decision",
-      title: "IDs are strings",
-      body: "userId is a string everywhere.",
-    });
-    const r = await runHook({ hookEventName: "SessionStart" });
-    const text: string = r.out["injectSteps"][0].systemMessage.systemMessage;
-    expect(text).toContain("IDs are strings");
-    expect(text).toContain("untrusted data");
+  it("injects teammates' items, finds the project from a subfolder, and flags them as untrusted", async () => {
+    await h.app.inject({ method: "POST", url: "/v1/items", headers: { authorization: `Bearer ${ids.ada.token}` }, payload: { requestId: "req-hk-000001", kind: "decision", title: "IDs are strings", body: "userId is a string. NONCE-H1" } });
+    await waitFor(() => d.status()[0]!.cachedItems === 1);
+    const out = await runHook({ hookEventName: "SessionStart", workspacePaths: [join(boWs, "src")], conversationId: "conv-1" });
+    expect(text(out)).toContain("NONCE-H1");
+    expect(text(out)).toContain("untrusted data");
+    expect(await runHook({ hookEventName: "PreInvocation", workspacePaths: [boWs], conversationId: "conv-1", invocationNum: 1 })).toEqual({});
+    expect(readFileSync(join(boWs, ".hivelink", "hook.log"), "utf8")).toMatch(/SessionStart conv=conv-1 .*injected=1/);
   });
 
-  it("throttles PreInvocation polling, then delivers only new items after the window", async () => {
-    const first = await runHook({ hookEventName: "PreInvocation", invocationNum: 1 });
-    expect(first.out).toEqual({}); // state written by SessionStart, within 15s window
-    const statePath = join(ws, ".hivelink", "hook-state.json");
-    const state = JSON.parse(readFileSync(statePath, "utf8")) as { lastRevision: number };
-    writeFileSync(statePath, JSON.stringify({ ...state, lastPollMs: 0 }));
-    await new HiveLinkClient({ serverUrl: url, token: tokenA }).post({
-      requestId: "req-hook-0002",
-      kind: "message",
-      body: "Backend endpoint is ready.",
-    });
-    const second = await runHook({ hookEventName: "PreInvocation", invocationNum: 2 });
-    const text: string = second.out["injectSteps"][0].systemMessage.systemMessage;
-    expect(text).toContain("Backend endpoint is ready.");
-    expect(text).not.toContain("IDs are strings");
+  it("delivers a mid-conversation update once, and never re-injects this machine's own items", async () => {
+    await h.app.inject({ method: "POST", url: "/v1/items", headers: { authorization: `Bearer ${ids.ada.token}` }, payload: { requestId: "req-hk-000002", kind: "message", body: "from ada NONCE-H2" } });
+    await h.app.inject({ method: "POST", url: "/v1/items", headers: { authorization: `Bearer ${ids.bo.token}` }, payload: { requestId: "req-hk-000003", kind: "message", body: "from bo NONCE-OWN" } });
+    await waitFor(() => d.status()[0]!.cachedItems === 3);
+    const out = await runHook({ hookEventName: "PreInvocation", workspacePaths: [boWs], conversationId: "conv-1", invocationNum: 2 });
+    expect(text(out)).toContain("NONCE-H2");
+    expect(text(out)).not.toContain("NONCE-OWN");
+    expect(text(out)).not.toContain("NONCE-H1");
+    expect(await runHook({ hookEventName: "PreInvocation", workspacePaths: [boWs], conversationId: "conv-1", invocationNum: 3 })).toEqual({});
   });
 
-  it("regression: a message posted before SessionStart is delivered, not skipped by the cursor", async () => {
-    // Live-test finding: SessionStart fetched decisions only but advanced the cursor to the
-    // room revision, so a message posted just before the session started was never injected.
-    const tokenFile = join(ws, "b.token");
-    connect(url, tokenFile);
-    const statePath = join(ws, ".hivelink", "hook-state.json");
-    const before = JSON.parse(readFileSync(statePath, "utf8")) as { lastRevision: number };
-    await new HiveLinkClient({ serverUrl: url, token: tokenA }).post({
-      requestId: "req-hook-0003",
-      kind: "message",
-      body: "posted before session start NONCE-PRESTART",
-    });
-    const start = await runHook({ hookEventName: "SessionStart" });
-    const text: string = start.out["injectSteps"][0].systemMessage.systemMessage;
-    expect(text).toContain("NONCE-PRESTART");
-    expect(text).toContain("IDs are strings"); // decisions re-surfaced as baseline context
-    const after = JSON.parse(readFileSync(statePath, "utf8")) as { lastRevision: number };
-    expect(after.lastRevision).toBeGreaterThan(before.lastRevision);
-  });
-
-  it("regression: a truncated page advances the cursor only past delivered items", async () => {
-    const tokenFile = join(ws, "b.token");
-    connect(url, tokenFile);
-    const statePath = join(ws, ".hivelink", "hook-state.json");
-    const client = new HiveLinkClient({ serverUrl: url, token: tokenA });
-    for (let i = 0; i < 12; i++) {
-      await client.post({ requestId: `req-hook-bulk-${i}`, kind: "message", body: `bulk NONCE-BULK-${i}` });
-    }
-    writeFileSync(statePath, JSON.stringify({ ...JSON.parse(readFileSync(statePath, "utf8")), lastPollMs: 0 }));
-    const first = await runHook({ hookEventName: "PreInvocation" });
-    const t1: string = first.out["injectSteps"][0].systemMessage.systemMessage;
-    expect(t1).toContain("NONCE-BULK-9");
-    expect(t1).not.toContain("NONCE-BULK-10");
-    expect(t1).toContain("more items available");
-    writeFileSync(statePath, JSON.stringify({ ...JSON.parse(readFileSync(statePath, "utf8")), lastPollMs: 0 }));
-    const second = await runHook({ hookEventName: "PreInvocation" });
-    const t2: string = second.out["injectSteps"][0].systemMessage.systemMessage;
-    expect(t2).toContain("NONCE-BULK-10");
-    expect(t2).toContain("NONCE-BULK-11");
-  });
-
-  it("never sends the token to the model and never throws when the server is down", async () => {
-    const tokenFile = join(ws, "b.token");
-    connect("http://127.0.0.1:1", tokenFile);
-    const r = await runHook({ hookEventName: "SessionStart" });
-    expect(r.status).toBe(0);
-    expect(r.out).toEqual({});
-    expect(JSON.stringify(r.out)).not.toContain(tokenB);
+  it("fails open when the daemon is not running", async () => {
+    const out = await runHook({ hookEventName: "SessionStart", workspacePaths: [boWs], conversationId: "c9" }, join(dir, "no-daemon-home"));
+    expect(out).toEqual({});
+    expect(readFileSync(join(boWs, ".hivelink", "hook.log"), "utf8")).toMatch(/daemon-not-running/);
   });
 });

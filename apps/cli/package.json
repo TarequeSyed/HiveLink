@@ -4,5 +4,13 @@
   "type": "module",
   "bin": { "hivelink": "dist/bin.js" },
   "main": "dist/index.js",
-  "dependencies": { "@hivelink/protocol": "*", "@hivelink/server": "*", "commander": "^14.0.0" }
+  "types": "dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "dependencies": {
+    "@hivelink/local-daemon": "*",
+    "@hivelink/mcp-server": "*",
+    "@hivelink/protocol": "*",
+    "@hivelink/server": "*",
+    "commander": "^14.0.0"
+  }
 }

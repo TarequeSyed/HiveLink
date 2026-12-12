@@ -2,13 +2,24 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { HiveLinkClient } from "@hivelink/protocol";
-import { createHiveLinkMcpServer } from "./index.js";
+import { HiveLinkClient, HiveLinkError } from "@hivelink/protocol";
+import { daemonClientFor, hivelinkHome, readDaemonInfo } from "@hivelink/local-daemon";
+import { createHiveLinkMcpServer, type ClientProvider } from "./index.js";
 
+/**
+ * Two modes:
+ * - Daemon mode (default): identity comes from the local daemon's agent session for
+ *   the room of this workspace. The workspace is HIVELINK_WORKSPACE or the process
+ *   working directory (Antigravity starts the adapter in the workspace folder).
+ * - Direct mode: HIVELINK_SERVER_URL plus HIVELINK_TOKEN_FILE (or HIVELINK_TOKEN), an
+ *   agent session token. For CI or headless use without a daemon.
+ */
 const serverUrl = process.env["HIVELINK_SERVER_URL"];
 const tokenFile = process.env["HIVELINK_TOKEN_FILE"];
-const token = tokenFile ? readFileSync(tokenFile, "utf8").trim() : process.env["HIVELINK_TOKEN"];
-/** Optional non-secret diagnostics file: host client info, roots support, cwd. Never the token. */
+const directToken = tokenFile ? readFileSync(tokenFile, "utf8").trim() : process.env["HIVELINK_TOKEN"];
+const workspace = process.env["HIVELINK_WORKSPACE"] ?? process.cwd();
+const home = hivelinkHome();
+/** Optional non-secret diagnostics file: host client info, roots support, cwd. Never a token. */
 const diagLog = process.env["HIVELINK_ADAPTER_LOG"];
 
 function diag(event: Record<string, unknown>): void {
@@ -20,25 +31,25 @@ function diag(event: Record<string, unknown>): void {
   }
 }
 
-if (!serverUrl || !token) {
-  // stdout is reserved for the MCP protocol, so diagnostics go to stderr.
-  process.stderr.write("hivelink-mcp: HIVELINK_SERVER_URL and HIVELINK_TOKEN_FILE (or HIVELINK_TOKEN) must be set\n");
-  process.exit(2);
+let provider: ClientProvider;
+if (serverUrl && directToken) {
+  provider = new HiveLinkClient({ serverUrl, token: directToken });
+} else {
+  provider = () => {
+    const info = readDaemonInfo(home);
+    if (!info) throw new HiveLinkError("OFFLINE", "The HiveLink daemon is not running on this machine. Run: hivelink daemon start");
+    return daemonClientFor(info, workspace);
+  };
 }
 
-const mcp = createHiveLinkMcpServer(new HiveLinkClient({ serverUrl, token }));
+const mcp = createHiveLinkMcpServer(provider);
 mcp.server.oninitialized = () => {
   const caps = mcp.server.getClientCapabilities();
-  diag({ event: "initialized", client: mcp.server.getClientVersion(), rootsSupported: Boolean(caps?.roots), cwd: process.cwd() });
+  diag({ event: "initialized", mode: serverUrl ? "direct" : "daemon", client: mcp.server.getClientVersion(), rootsSupported: Boolean(caps?.roots), cwd: process.cwd() });
   if (caps?.roots) {
     mcp.server
       .listRoots()
-      .then((r) =>
-        diag({
-          event: "roots",
-          roots: r.roots.map((x) => (x.uri.startsWith("file:") ? fileURLToPath(x.uri) : x.uri)),
-        }),
-      )
+      .then((r) => diag({ event: "roots", roots: r.roots.map((x) => (x.uri.startsWith("file:") ? fileURLToPath(x.uri) : x.uri)) }))
       .catch((e: unknown) => diag({ event: "roots-error", message: e instanceof Error ? e.message : "unknown" }));
   }
 };

@@ -7,4 +7,9 @@ dist/
 .hivelink/
 *.token
 hivelink.tokens.json
-coverage/
+coverage/# Firebase emulator logs
+firebase-debug.log
+firestore-debug.log
+database-debug.log
+ui-debug.log
+.firebase/

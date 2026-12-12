@@ -15,6 +15,8 @@ export interface ClientOptions {
   token: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** Extra non-secret headers, e.g. the workspace path when talking to the local daemon. */
+  headers?: Record<string, string>;
 }
 
 /** Minimal typed HTTP client for the HiveLink coordination API. */
@@ -23,12 +25,14 @@ export class HiveLinkClient {
   private readonly token: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly extraHeaders: Record<string, string>;
 
   constructor(opts: ClientOptions) {
     this.base = opts.serverUrl.replace(/\/+$/, "");
     this.token = opts.token;
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.timeoutMs = opts.timeoutMs ?? 10_000;
+    this.extraHeaders = opts.headers ?? {};
   }
 
   private async request(method: "GET" | "POST", path: string, body?: unknown): Promise<unknown> {
@@ -37,6 +41,7 @@ export class HiveLinkClient {
       res = await this.fetchImpl(`${this.base}${path}`, {
         method,
         headers: {
+          ...this.extraHeaders,
           authorization: `Bearer ${this.token}`,
           ...(body !== undefined ? { "content-type": "application/json" } : {}),
         },
@@ -69,6 +74,11 @@ export class HiveLinkClient {
     body: string;
   }): Promise<PostItemResponse> {
     return PostItemResponseSchema.parse(await this.request("POST", "/v1/items", input));
+  }
+
+  async heartbeat(status?: string): Promise<{ revision: number }> {
+    const body = (await this.request("POST", "/v1/heartbeat", status ? { status } : {})) as { revision?: unknown };
+    return { revision: typeof body.revision === "number" ? body.revision : 0 };
   }
 
   async list(query: { sinceRevision?: number; limit?: number; kind?: ItemKind } = {}): Promise<ListItemsResponse> {

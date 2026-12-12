@@ -5,6 +5,6 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": { "hivelink-mcp": "dist/bin.js" },
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
-  "dependencies": { "@hivelink/protocol": "*", "@modelcontextprotocol/sdk": "^1.20.0", "zod": "^4.1.0" }
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }, "./bin": "./dist/bin.js" },
+  "dependencies": { "@hivelink/protocol": "*", "@hivelink/local-daemon": "*", "@modelcontextprotocol/sdk": "^1.20.0", "zod": "^4.1.0" }
 }
