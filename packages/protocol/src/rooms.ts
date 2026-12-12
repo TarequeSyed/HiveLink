@@ -199,8 +199,10 @@ export type ListEventsResponse = z.infer<typeof ListEventsResponseSchema>;
 export const ServerConfigSchema = z.object({
   protocolVersion: z.number().int(),
   authMode: z.enum(["emulator", "firebase", "test", "local"]),
-  /** Stable random identity of this server. Clients check it before sending credentials to a changed URL. */
+  /** Fingerprint of the host server's signing key. Clients pin it and require a signed proof before using a changed URL. */
   serverId: z.string().optional(),
+  /** Google (Firebase) uid of the host, so clients can find the host's registry entry. */
+  hostUid: z.string().optional(),
   firebaseProjectId: z.string().optional(),
   firebaseApiKey: z.string().optional(),
   authEmulatorUrl: z.string().optional(),
@@ -213,6 +215,9 @@ export const ProjectConfigSchema = z.object({
   serverUrl: z.string().url(),
   roomId: z.string().min(1).max(100),
   project: z.string().min(1).max(80),
+  /** Host mode: pinned host server identity and the host's uid (for finding a changed address). */
+  serverId: z.string().max(100).optional(),
+  hostUid: z.string().max(128).optional(),
 });
 export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;
 export const PROJECT_CONFIG_FILE = "hivelink.config.json";

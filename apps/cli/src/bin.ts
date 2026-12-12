@@ -1,16 +1,22 @@
 #!/usr/bin/env node
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
-import { HiveLinkError, joinLink, parseJoinLink, PROJECT_CONFIG_FILE, type ProjectConfig } from "@hivelink/protocol";
+import { HiveLinkError, joinLink, normalizeInviteCode, parseJoinLink, PROJECT_CONFIG_FILE, type ProjectConfig } from "@hivelink/protocol";
 import {
   CredentialStore,
   Daemon,
+  Registry,
+  browserGoogleLogin,
   createHostAccount,
+  emulatorGoogleLogin,
   fetchServerConfig,
+  freshIdToken,
+  loadPublicFirebase,
   verifySameServer,
   UserApi,
   daemonStatus,
@@ -36,6 +42,18 @@ const CLI_ENTRY = fileURLToPath(import.meta.url);
 const home = hivelinkHome();
 const creds = new CredentialStore(home);
 const out = (s = ""): void => void process.stdout.write(s + "\n");
+/** Credential-store key used to request the Google sign-in token (no server-specific profile exists under it). */
+const GOOGLE = "registry:google";
+/** Same hash the server stores for invite codes. */
+const codeHash = (code: string) => createHash("sha256").update(normalizeInviteCode(code)).digest("hex");
+function openBrowser(url: string) {
+  const [cmd, args] = process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
+  try {
+    spawn(cmd, args, { stdio: "ignore", detached: true, windowsHide: true }).unref();
+  } catch {
+    /* the URL is printed too */
+  }
+}
 
 function defaultServer(): string | undefined {
   const c = readJson(homeFiles(home).config) as { defaultServer?: unknown } | undefined;
@@ -100,12 +118,32 @@ program.name("hivelink").description("HiveLink: Many agents. One shared mind.").
 
 program
   .command("login")
-  .description("Sign in to a HiveLink server (development: Firebase Auth emulator with a test Google account)")
-  .option("--server <url>", "HiveLink server URL")
-  .requiredOption("--email <email>", "email of the emulator test account")
-  .option("--name <displayName>", "display name shown to teammates")
-  .action((o: { server?: string; email: string; name?: string }) =>
+  .description("Sign in with Google (opens your browser). Works for every HiveLink host.")
+  .option("--server <url>", "development only: sign in to a specific emulator-backed server")
+  .option("--email <email>", "development only: emulator test account email")
+  .option("--name <displayName>", "development only: display name for the emulator account")
+  .option("--no-browser", "print the sign-in URL instead of opening the browser")
+  .action((o: { server?: string; email?: string; name?: string; browser: boolean }) =>
     run(async () => {
+      if (!o.server) {
+        const fb = loadPublicFirebase();
+        if (!fb) throw new HiveLinkError("INVALID_INPUT", "Google sign-in is not configured in this HiveLink copy (config/firebase.public.json is missing).");
+        if (fb.emulator) {
+          if (!o.email) throw new HiveLinkError("INVALID_INPUT", "Emulator sign-in needs --email");
+          const p = await emulatorGoogleLogin(fb, creds, o.email, o.name ?? o.email.split("@")[0] ?? o.email);
+          out(`Signed in (emulator) as ${p.displayName} <${p.email ?? ""}>.`);
+          return;
+        }
+        const p = await browserGoogleLogin(fb, creds, {
+          open: (url) => {
+            out(`Opening your browser to sign in. If it does not open, visit:\n  ${url}`);
+            if (o.browser) openBrowser(url);
+          },
+        });
+        out(`Signed in as ${p.displayName}${p.email ? ` <${p.email}>` : ""}. Credentials stay in your HiveLink home directory.`);
+        return;
+      }
+      if (!o.email) throw new HiveLinkError("INVALID_INPUT", "--server sign-in (emulator servers) needs --email");
       const server = resolveServer(o.server);
       const p = await emulatorGoogleSignIn(server, o.email, o.name ?? o.email.split("@")[0] ?? o.email, creds);
       writeJsonAtomic(homeFiles(home).config, { defaultServer: server });
@@ -186,8 +224,35 @@ program
       const code = parsed.code;
       const { root, repo } = await repoContext(process.cwd());
       const existing = findProjectConfig(root);
-      const server = normalizeServerUrl(parsed.serverUrl ?? resolveServer(o.server, existing?.config));
+      let explicit = parsed.serverUrl ?? o.server ?? process.env["HIVELINK_SERVER_URL"];
+      let pinned: { serverId: string; hostUid: string } | undefined;
+      if (!explicit && !existing) {
+        // Code only: find the host through the registry (requires Google sign-in).
+        const fb = loadPublicFirebase();
+        if (!fb || !creds.googleProfile()) {
+          throw new HiveLinkError("UNAUTHENTICATED", "To join with only a code, sign in first: hivelink login. (Or paste the full join link from the host.)");
+        }
+        const reg = new Registry(fb, () => freshIdToken(GOOGLE, creds));
+        const entry = await reg.lookupJoinCode(codeHash(code));
+        if (!entry) throw new HiveLinkError("NOT_FOUND", "Invite code is invalid or has expired");
+        const url = await reg.lookupServer(entry.hostUid, entry.serverId);
+        if (!url) throw new HiveLinkError("OFFLINE", "The host has not published a public address. Ask them to run: hivelink host --tunnel cloudflare");
+        await verifySameServer(url, entry.serverId);
+        explicit = url;
+        pinned = { serverId: entry.serverId, hostUid: entry.hostUid };
+        out(`Found the host's server at ${url} (identity verified).`);
+      }
+      const server = normalizeServerUrl(explicit ?? resolveServer(undefined, existing?.config));
       const cfg = await fetchServerConfig(server);
+      const hostMode = cfg.serverId !== undefined;
+      if (hostMode && !pinned) {
+        // Link or --server: pin the identity this server proves now.
+        await verifySameServer(server, cfg.serverId!);
+        pinned = { serverId: cfg.serverId!, hostUid: cfg.hostUid ?? "" };
+      }
+      if (cfg.authMode === "firebase" && !creds.googleProfile()) {
+        throw new HiveLinkError("UNAUTHENTICATED", "This host uses Google sign-in. Run: hivelink login, then join again.");
+      }
       if (cfg.authMode === "local") {
         const prof = creds.profile(server);
         if (prof && (prof.kind !== "local" || prof.serverId !== cfg.serverId)) {
@@ -211,12 +276,18 @@ program
       if (existing && existing.root === root && existing.config.roomId !== res.roomId && !o.force) {
         throw new HiveLinkError("CONFLICT", `hivelink.config.json here points at room ${existing.config.roomId}, but the invite is for ${res.roomId}. You are now a member; re-run with --force to relink this clone.`);
       }
-      if (!existing || existing.root !== root || existing.config.roomId !== res.roomId || normalizeServerUrl(existing.config.serverUrl) !== server) {
-        writeProjectConfig(root, { format_version: 1, serverUrl: server, roomId: res.roomId, project: res.roomName });
+      if (!existing || existing.root !== root || existing.config.roomId !== res.roomId || normalizeServerUrl(existing.config.serverUrl) !== server || (pinned && existing.config.serverId !== pinned.serverId)) {
+        writeProjectConfig(root, {
+          format_version: 1,
+          serverUrl: server,
+          roomId: res.roomId,
+          project: res.roomName,
+          ...(pinned ? { serverId: pinned.serverId, ...(pinned.hostUid ? { hostUid: pinned.hostUid } : {}) } : {}),
+        });
       }
       const ignored = ensureGitignored(root);
       // In host mode the server address is per machine (and tunnel URLs change), so the config must not be committed.
-      if (cfg.authMode === "local") ensureGitignored(root, PROJECT_CONFIG_FILE);
+      if (hostMode) ensureGitignored(root, PROJECT_CONFIG_FILE);
       const cred = creds.session(server, res.roomId);
       if (!cred || cred.revoked) await newSession(api, res.roomId, res.roomName, root);
       await ensureDaemon(home, CLI_ENTRY);
@@ -266,17 +337,25 @@ program
     run(async () => {
       const { root, config } = requireProject();
       let server = normalizeServerUrl(config.serverUrl);
-      if (o.server) {
-        const next = normalizeServerUrl(parseJoinLink(o.server).serverUrl ?? o.server);
-        if (next !== server) {
-          const prof = creds.profile(server);
-          if (prof?.kind !== "local") throw new HiveLinkError("INVALID_INPUT", "--server can only move a host-mode server to a new address.");
-          await verifySameServer(next, prof.serverId);
-          creds.rebind(server, next);
-          writeProjectConfig(root, { ...config, serverUrl: next });
-          out(`Verified the same host server (id ${prof.serverId}); now using ${next}.`);
-          server = next;
+      const prof = creds.profile(server);
+      const pinnedId = config.serverId ?? (prof?.kind === "local" ? prof.serverId : undefined);
+      let next: string | undefined;
+      if (o.server) next = normalizeServerUrl(parseJoinLink(o.server).serverUrl ?? o.server);
+      else if (config.hostUid && config.serverId) {
+        // Google sign-in: find the host's current public address in the registry.
+        const fb = loadPublicFirebase();
+        if (fb && creds.googleProfile()) {
+          const url = await new Registry(fb, () => freshIdToken(GOOGLE, creds)).lookupServer(config.hostUid, config.serverId);
+          if (url) next = normalizeServerUrl(url);
         }
+      }
+      if (next && next !== server) {
+        if (!pinnedId) throw new HiveLinkError("INVALID_INPUT", "Only a host-mode server can be moved to a new address.");
+        await verifySameServer(next, pinnedId);
+        creds.rebind(server, next);
+        writeProjectConfig(root, { ...config, serverUrl: next });
+        out(`Verified the same host server (signed identity ${pinnedId}); now using ${next}.`);
+        server = next;
       }
       const cred = creds.session(server, config.roomId);
       if (!cred || cred.revoked) {
@@ -313,6 +392,17 @@ invite
       const { config } = requireProject();
       const inv = await new UserApi(config.serverUrl, creds).createInvite(config.roomId, { ttlMinutes: Number(o.ttl), maxUses: Number(o.maxUses) });
       out(`Invite code: ${inv.code}   id ${inv.inviteId}, expires ${inv.expiresAt}, up to ${inv.maxUses} uses`);
+      const fb = loadPublicFirebase();
+      const g = creds.googleProfile();
+      if (fb && g && config.hostUid === g.uid && config.serverId) {
+        await new Registry(fb, () => freshIdToken(GOOGLE, creds)).publishJoinCode(codeHash(inv.code), {
+          serverId: config.serverId,
+          roomId: config.roomId,
+          hostUid: g.uid,
+          expiresAt: inv.expiresAt,
+        });
+        out(`Teammates signed in with Google can join with: hivelink join ${inv.code}`);
+      }
     }),
   );
 invite.command("list").action(() =>
@@ -364,8 +454,15 @@ program
   .option("--ttl <minutes>", "invite lifetime in minutes", "240")
   .option("--max-uses <n>", "invite uses", "10")
   .option("--no-repo", "host a room that is not tied to a Git repository")
-  .action((o: { room?: string; name?: string; port: string; tunnel?: string; publicUrl?: string; ttl: string; maxUses: string; repo: boolean }) =>
+  .option("--auth <mode>", "google (default when configured: teammates sign in with Google) | invite (invite code only)")
+  .action((o: { room?: string; name?: string; port: string; tunnel?: string; publicUrl?: string; ttl: string; maxUses: string; repo: boolean; auth?: string }) =>
     run(async () => {
+      const fb = loadPublicFirebase();
+      const authMode = o.auth ?? (fb ? "google" : "invite");
+      if (authMode !== "google" && authMode !== "invite") throw new HiveLinkError("INVALID_INPUT", "--auth must be google or invite");
+      if (authMode === "google" && !fb) throw new HiveLinkError("INVALID_INPUT", "Google sign-in is not configured in this HiveLink copy (config/firebase.public.json).");
+      const google = authMode === "google" ? creds.googleProfile() : undefined;
+      if (authMode === "google" && !google) throw new HiveLinkError("UNAUTHENTICATED", "Sign in first: hivelink login");
       const port = Number(o.port);
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new HiveLinkError("INVALID_INPUT", "--port must be a valid port");
       if (o.tunnel && o.tunnel !== "cloudflare" && o.tunnel !== "ngrok") throw new HiveLinkError("INVALID_INPUT", "--tunnel must be cloudflare or ngrok");
@@ -380,12 +477,26 @@ program
       const reuse = existing && existing.root === root;
       if (!reuse && !o.room) throw new HiveLinkError("INVALID_INPUT", "First run: pass --room <name>.");
 
-      const { FileStore, LocalAccountVerifier, buildServer } = await import("@hivelink/server");
+      const { FileStore, LocalAccountVerifier, FirebaseIdentityVerifier, ServerIdentity, buildServer } = await import("@hivelink/server");
       const dataDir = join(home, "host");
       const store = new FileStore(dataDir);
-      const accounts = new LocalAccountVerifier(dataDir);
+      const serverIdentity = new ServerIdentity(dataDir);
+      const accounts = authMode === "invite" ? new LocalAccountVerifier(dataDir) : undefined;
+      // Google mode: verify Firebase ID tokens with the project ID only (Google's public keys). No admin credentials.
+      const identity =
+        accounts ??
+        new FirebaseIdentityVerifier({ projectId: fb!.projectId, apiKey: fb!.apiKey, ...(fb!.emulator ? { authEmulatorUrl: fb!.authBase } : {}) });
       const logStream = createWriteStream(join(dataDir, "server.log"), { flags: "a", mode: 0o600 });
-      const app = await buildServer({ identity: accounts, accounts, store, trustProxy: ["127.0.0.1", "::1"], logger: true, logStream });
+      const app = await buildServer({
+        identity,
+        ...(accounts ? { accounts } : {}),
+        store,
+        serverIdentity,
+        ...(google ? { hostUid: google.uid } : {}),
+        trustProxy: ["127.0.0.1", "::1"],
+        logger: true,
+        logStream,
+      });
       try {
         await app.listen({ host: "127.0.0.1", port });
       } catch (e) {
@@ -393,11 +504,16 @@ program
         throw new HiveLinkError("CONFLICT", `Cannot listen on 127.0.0.1:${port} (${e instanceof Error ? e.message : "error"}). Use --port.`);
       }
 
-      const name = o.name ?? userInfo().username;
+      const name = o.name ?? google?.displayName ?? userInfo().username;
       const prof = creds.profile(localUrl);
-      if (prof?.kind !== "local" || prof.serverId !== accounts.serverId) {
-        const a = accounts.createAccount(name);
-        creds.setProfile(localUrl, { kind: "local", uid: a.uid, displayName: name, accountToken: a.token, serverId: accounts.serverId });
+      if (accounts) {
+        if (prof?.kind !== "local" || prof.serverId !== serverIdentity.serverId) {
+          const a = accounts.createAccount(name);
+          creds.setProfile(localUrl, { kind: "local", uid: a.uid, displayName: name, accountToken: a.token, serverId: serverIdentity.serverId });
+        }
+      } else if (prof) {
+        // Switched from invite mode to Google: use the Google identity for this server.
+        creds.removeProfile(localUrl);
       }
       const api = new UserApi(localUrl, creds);
       let roomId: string;
@@ -412,8 +528,15 @@ program
         const r = await api.createRoom({ requestId: randomUUID(), name: o.room ?? "HiveLink room", ...(o.repo && repo ? { repo } : {}) });
         roomId = r.roomId;
         roomName = r.name;
-        writeProjectConfig(root, { format_version: 1, serverUrl: localUrl, roomId, project: roomName });
       }
+      writeProjectConfig(root, {
+        format_version: 1,
+        serverUrl: localUrl,
+        roomId,
+        project: roomName,
+        serverId: serverIdentity.serverId,
+        ...(google ? { hostUid: google.uid } : {}),
+      });
       ensureGitignored(root);
       ensureGitignored(root, PROJECT_CONFIG_FILE);
       const cred = creds.session(localUrl, roomId);
@@ -429,6 +552,18 @@ program
         publicUrl = tunnel.url;
       }
       const inv = await api.createInvite(roomId, { ttlMinutes: Number(o.ttl), maxUses: Number(o.maxUses) });
+      // Google mode: publish this server's public address and the code's hash so teammates can join with just the code.
+      let registered = false;
+      if (google && fb && publicUrl) {
+        try {
+          const reg = new Registry(fb, () => freshIdToken(GOOGLE, creds));
+          await reg.publishServer(google.uid, serverIdentity.serverId, publicUrl);
+          await reg.publishJoinCode(codeHash(inv.code), { serverId: serverIdentity.serverId, roomId, hostUid: google.uid, expiresAt: inv.expiresAt });
+          registered = true;
+        } catch (e) {
+          out(`warning: could not publish to the HiveLink registry (${e instanceof Error ? e.message : "error"}); teammates must use the full join link.`);
+        }
+      }
       out("");
       out(`Hosting:     ${roomName} (${roomId})`);
       out(`Repository:  ${repo?.remote ?? "(none)"}`);
@@ -441,8 +576,15 @@ program
         }
         out(`Public URL:  ${publicUrl} (${reachable ? "reachable" : "NOT reachable yet; check the tunnel"})`);
         out("");
-        out("Send your teammates this command (the code expires " + inv.expiresAt + ", up to " + inv.maxUses + " uses):");
-        out(`  hivelink join "${joinLink(publicUrl, inv.code)}" --name <their name>`);
+        out(`Invite (expires ${inv.expiresAt}, up to ${inv.maxUses} uses):`);
+        if (registered) {
+          out(`  Teammates run:  hivelink login   (once)`);
+          out(`  then:           hivelink join ${inv.code}`);
+          out(`  Full link (works too): hivelink join "${joinLink(publicUrl, inv.code)}"`);
+        } else {
+          out(`  hivelink join "${joinLink(publicUrl, inv.code)}"${accounts ? " --name <their name>" : ""}`);
+        }
+        if (google) out("If this public address changes later, teammates just run: hivelink reconnect");
       } else {
         out("Public URL:  none. Only this laptop can connect. Re-run with --tunnel cloudflare or --tunnel ngrok to let teammates in.");
         out(`Join link (this laptop only): ${joinLink(localUrl, inv.code)}`);

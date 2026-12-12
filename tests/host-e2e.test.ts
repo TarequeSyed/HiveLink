@@ -179,9 +179,11 @@ describe("host mode, end to end", () => {
     expect(r.code).toBe(1);
     expect(r.stderr).toMatch(/not the same HiveLink server/);
     expect(readFileSync(join(repos.bo, "hivelink.config.json"), "utf8")).toBe(before);
-    // Only what the impostor received during Bo's attempt: the public config lookup, nothing authenticated.
+    // Only what the impostor received during Bo's attempt: the public identity challenge, nothing authenticated.
     const eveLog = readFileSync(logPath, "utf8").slice(logBefore);
-    expect(eveLog).toMatch(/"url":"\/v1\/config"/);
+    const urls = [...eveLog.matchAll(/"url":"([^"]+)"/g)].map((m) => m[1]!.split("?")[0]);
+    expect(urls).toContain("/v1/identity");
+    expect(urls.every((u) => u === "/v1/identity" || u === "/v1/config")).toBe(true);
     const boCreds = JSON.parse(readFileSync(join(homes.bo, "credentials.json"), "utf8")) as { profiles: Record<string, { accountToken?: string }>; sessions: Record<string, { token: string }> };
     for (const s of [...Object.values(boCreds.profiles).map((p) => p.accountToken ?? ""), ...Object.values(boCreds.sessions).map((s) => s.token)]) {
       expect(eveLog).not.toContain(s);

@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { joinLink, parseJoinLink } from "@hivelink/protocol";
-import { buildServer, FileStore, LocalAccountVerifier } from "@hivelink/server";
+import { randomBytes } from "node:crypto";
+import { joinLink, parseJoinLink, verifyIdentityProof } from "@hivelink/protocol";
+import { buildServer, FileStore, LocalAccountVerifier, ServerIdentity } from "@hivelink/server";
 import { extractTunnelUrl, startTunnel } from "@hivelink/cli";
 import { REPO } from "./helpers.js";
 
@@ -21,9 +22,10 @@ afterEach(async () => {
 async function boot(dir: string, extra: { joinRateLimitMax?: number } = {}) {
   store = new FileStore(dir);
   const accounts = new LocalAccountVerifier(dir);
-  app = await buildServer({ identity: accounts, accounts, store, trustProxy: ["127.0.0.1"], ...extra });
+  const serverIdentity = new ServerIdentity(dir);
+  app = await buildServer({ identity: accounts, accounts, store, serverIdentity, trustProxy: ["127.0.0.1"], ...extra });
   await app.ready();
-  return { app, accounts };
+  return { app, accounts, serverIdentity };
 }
 const auth = (t: string) => ({ authorization: `Bearer ${t}` });
 
@@ -36,16 +38,33 @@ async function hostWithRoom(dir: string) {
 }
 
 describe("host mode", () => {
-  it("reports local auth and a stable server id", async () => {
+  it("reports local auth and a stable, key-derived server id", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hivelink-host-"));
-    const { app: a, accounts } = await boot(dir);
+    const { app: a, serverIdentity } = await boot(dir);
     const cfg = (await a.inject({ method: "GET", url: "/v1/config" })).json<{ authMode: string; serverId: string }>();
-    expect(cfg).toMatchObject({ authMode: "local", serverId: accounts.serverId });
+    expect(cfg).toMatchObject({ authMode: "local", serverId: serverIdentity.serverId });
+    expect(cfg.serverId).toMatch(/^srv_[0-9a-f]{32}$/);
     await a.close();
     await store!.close();
     app = undefined;
     const again = await boot(dir);
-    expect(again.accounts.serverId).toBe(cfg.serverId);
+    expect(again.serverIdentity.serverId).toBe(cfg.serverId);
+  });
+
+  it("proves its identity by signing a fresh nonce; a copied serverId without the key fails", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hivelink-host-"));
+    const { app: a, serverIdentity } = await boot(dir);
+    const nonce = randomBytes(18).toString("base64url");
+    const proof = (await a.inject({ method: "GET", url: `/v1/identity?nonce=${nonce}` })).json<{ serverId: string; publicKey: string; signature: string }>();
+    expect(verifyIdentityProof(proof, nonce, serverIdentity.serverId)).toBe(true);
+    expect(verifyIdentityProof(proof, `${nonce}x`, serverIdentity.serverId)).toBe(false); // replayed proof for another nonce
+    // An impostor that copies the public serverId but has its own key.
+    const impostor = new ServerIdentity(mkdtempSync(join(tmpdir(), "hivelink-imp-")));
+    const forged = { ...impostor.prove(nonce), serverId: serverIdentity.serverId };
+    expect(verifyIdentityProof(forged, nonce, serverIdentity.serverId)).toBe(false);
+    // ...or that replays the real public key with a signature it cannot make.
+    expect(verifyIdentityProof({ ...forged, publicKey: proof.publicKey }, nonce, serverIdentity.serverId)).toBe(false);
+    expect((await a.inject({ method: "GET", url: "/v1/identity?nonce=short" })).statusCode).toBe(400);
   });
 
   it("creates accounts only with a valid invite code, without consuming it", async () => {
@@ -62,7 +81,7 @@ describe("host mode", () => {
     const inv = await a.inject({ method: "GET", url: `/v1/rooms/${roomId}/invites`, headers: auth(bo.token) });
     expect(inv.statusCode).toBe(403);
     // Account tokens are stored only as hashes.
-    expect(readFileSync(join(dir, "server.json"), "utf8")).not.toContain(bo.token);
+    expect(readFileSync(join(dir, "accounts.json"), "utf8")).not.toContain(bo.token);
     expect(readFileSync(join(dir, "journal.jsonl"), "utf8")).not.toContain(code);
   });
 

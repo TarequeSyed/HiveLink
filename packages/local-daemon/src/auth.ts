@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { HiveLinkError, ServerConfigSchema, type ServerConfig } from "@hivelink/protocol";
+import { createHash, randomBytes } from "node:crypto";
+import { HiveLinkError, ServerConfigSchema, verifyIdentityProof, type ServerConfig } from "@hivelink/protocol";
 import type { CredentialStore, FirebaseProfile, Profile } from "./credentials.js";
 import { normalizeServerUrl } from "./credentials.js";
 
@@ -84,7 +84,9 @@ export async function emulatorGoogleSignIn(
 
 /** Returns a valid Firebase ID token for the server, refreshing it if it expires within 2 minutes. */
 export async function freshIdToken(serverUrl: string, store: CredentialStore, fetchImpl: typeof fetch = fetch): Promise<string> {
-  const p = store.profile(serverUrl);
+  // A server-specific profile (host-mode account or emulator login) wins; otherwise the Google sign-in.
+  const p = store.profile(serverUrl) ?? store.googleProfile();
+  const key = store.profile(serverUrl) ? serverUrl : store.googleProfileKey();
   if (!p) throw new HiveLinkError("UNAUTHENTICATED", `Not signed in to ${serverUrl}. Run: hivelink join <link> (host mode) or hivelink login --server ${serverUrl}`);
   if (p.kind === "local") return p.accountToken;
   if (p.idTokenExpiresAt - Date.now() > 120_000) return p.idToken;
@@ -99,7 +101,7 @@ export async function freshIdToken(serverUrl: string, store: CredentialStore, fe
   });
   if (!res.ok) throw new HiveLinkError("UNAUTHENTICATED", "Sign-in expired or was revoked. Run: hivelink login");
   const body = (await res.json()) as { id_token: string; refresh_token: string; expires_in: string };
-  store.setProfile(serverUrl, {
+  store.setProfile(key ?? serverUrl, {
     ...p,
     idToken: body.id_token,
     refreshToken: body.refresh_token,
@@ -122,6 +124,8 @@ export async function createHostAccount(
 ): Promise<Profile> {
   const cfg = await fetchServerConfig(serverUrl, fetchImpl);
   if (cfg.authMode !== "local" || !cfg.serverId) throw new HiveLinkError("INVALID_INPUT", "This server is not a HiveLink host-mode server.");
+  // Pin the server identity on first contact: it must hold the key behind its serverId.
+  await verifySameServer(serverUrl, cfg.serverId, fetchImpl);
   let res: Response;
   try {
     res = await fetchImpl(`${normalizeServerUrl(serverUrl)}/v1/accounts`, {
@@ -143,12 +147,21 @@ export async function createHostAccount(
 }
 
 /**
- * Before sending credentials to a new address of a host-mode server, checks that
- * it reports the same serverId as the one this machine signed up with.
+ * Before sending credentials to a new address of a host-mode server, requires the
+ * server to sign a fresh random nonce with the key whose fingerprint is the
+ * serverId this machine pinned at join time. A different server cannot pass
+ * this, even if it claims the same serverId.
  */
 export async function verifySameServer(newUrl: string, expectedServerId: string, fetchImpl: typeof fetch = fetch): Promise<void> {
-  const cfg = await fetchServerConfig(newUrl, fetchImpl);
-  if (cfg.serverId !== expectedServerId) {
-    throw new HiveLinkError("FORBIDDEN", `The server at ${newUrl} is not the same HiveLink server (server id mismatch). Credentials were not sent.`);
+  const nonce = randomBytes(24).toString("base64url");
+  let proof: { serverId?: unknown; publicKey?: unknown; signature?: unknown } = {};
+  try {
+    const res = await fetchImpl(`${normalizeServerUrl(newUrl)}/v1/identity?nonce=${nonce}`, { signal: AbortSignal.timeout(10_000) });
+    if (res.ok) proof = (await res.json()) as typeof proof;
+  } catch {
+    throw new HiveLinkError("OFFLINE", `Cannot reach ${newUrl}`);
+  }
+  if (!verifyIdentityProof(proof, nonce, expectedServerId)) {
+    throw new HiveLinkError("FORBIDDEN", `The server at ${newUrl} is not the same HiveLink server (identity proof failed). Credentials were not sent.`);
   }
 }

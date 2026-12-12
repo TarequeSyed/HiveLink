@@ -32,6 +32,7 @@ import {
 import { hashSecret, newId, newInviteCode, newSessionToken, roomIdFor } from "./credentials.js";
 import type { IdentityVerifier, VerifiedUser } from "./identity.js";
 import type { LocalAccountVerifier } from "./local-accounts.js";
+import type { ServerIdentity } from "./server-identity.js";
 import { presenceOf, PRESENCE_STALE_MS } from "./presence.js";
 import { MemoryStore } from "./store/memory.js";
 import { isActive } from "./store/rules.js";
@@ -64,6 +65,10 @@ export interface ServerOptions {
   accounts?: LocalAccountVerifier;
   /** Proxies whose X-Forwarded-For is trusted, e.g. a local tunnel client on loopback. */
   trustProxy?: string[];
+  /** Host mode: the server's signing identity (publishes serverId, answers /v1/identity challenges). */
+  serverIdentity?: ServerIdentity;
+  /** Host mode with Google sign-in: the host's uid, published so clients can find the host's registry entry. */
+  hostUid?: string;
 }
 
 const STATUS_FOR: Record<ErrorCode, number> = {
@@ -163,7 +168,7 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   app.setNotFoundHandler((_req, reply) => send(reply, "NOT_FOUND", "Route not found"));
 
   // ---- authentication -------------------------------------------------------
-  const PUBLIC = new Set(["/healthz", "/v1/config", "/join", ...(opts.accounts ? ["/v1/accounts"] : [])]);
+  const PUBLIC = new Set(["/healthz", "/v1/config", "/join", "/v1/identity", ...(opts.accounts ? ["/v1/accounts"] : [])]);
 
   async function sessionFor(token: string): Promise<SessionRecord | undefined> {
     const hash = hashSecret(token);
@@ -224,7 +229,19 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
 
   // ---- public ---------------------------------------------------------------
   app.get("/healthz", () => ({ ok: true }));
-  app.get("/v1/config", (): ServerConfig => ({ protocolVersion: PROTOCOL_VERSION, authMode: opts.identity.mode, ...opts.identity.publicConfig() }));
+  app.get("/v1/config", (): ServerConfig => ({
+    protocolVersion: PROTOCOL_VERSION,
+    authMode: opts.identity.mode,
+    ...opts.identity.publicConfig(),
+    ...(opts.serverIdentity ? { serverId: opts.serverIdentity.serverId } : {}),
+    ...(opts.hostUid ? { hostUid: opts.hostUid } : {}),
+  }));
+  // Proof of possession: sign a client-chosen nonce with the key behind serverId.
+  app.get("/v1/identity", (req) => {
+    if (!opts.serverIdentity) return fail("NOT_FOUND", "This server has no signing identity");
+    const { nonce } = z.object({ nonce: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/) }).parse(req.query);
+    return opts.serverIdentity.prove(nonce);
+  });
 
   // Someone opened a join link in a browser. The invite code is in the URL fragment and never reaches us.
   app.get("/join", (_req, reply) =>

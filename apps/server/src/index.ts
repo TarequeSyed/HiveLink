@@ -8,3 +8,4 @@ export { loadServerConfig, startServer, type ServerEnvConfig } from "./main.js";
 export * from "./store/types.js";
 export { FileStore } from "./store/file.js";
 export { LocalAccountVerifier } from "./local-accounts.js";
+export { ServerIdentity } from "./server-identity.js";

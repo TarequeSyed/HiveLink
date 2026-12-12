@@ -131,3 +131,5 @@ export const ListStreamEventsResponseSchema = z.object({
 });
 export type ListStreamEventsResponse = z.infer<typeof ListStreamEventsResponseSchema>;
 export * from "./repo.js";
+
+export { identityMessage, serverIdForPublicKey, verifyIdentityProof } from "./identity.js";

@@ -1,10 +1,40 @@
 rules_version = '2';
-// HiveLink clients never access Firestore directly. All reads and writes go through
-// the coordination server's Admin SDK (which bypasses rules). Deny everything else.
+// HiveLink Firestore rules.
+// - Room data written by a Firebase-backed server goes through the Admin SDK (which bypasses rules)
+//   and is never readable or writable by clients.
+// - The host registry is written by signed-in users with their own ID token:
+//     hosts/{hostUid}/servers/{serverId}  current public URL of a host's server (only that host may write)
+//     joinCodes/{sha256(code)}            which server a code belongs to (codes themselves are never stored)
+//   Documents can only be fetched by exact path (no listing), and only by signed-in users.
 service cloud.firestore {
   match /databases/{database}/documents {
     match /{document=**} {
       allow read, write: if false;
+    }
+
+    match /hosts/{hostUid}/servers/{serverId} {
+      allow get: if request.auth != null;
+      allow create, update: if request.auth != null
+        && request.auth.uid == hostUid
+        && serverId.matches('srv_[0-9a-f]{32}')
+        && request.resource.data.keys().hasOnly(['url', 'updatedAt'])
+        && request.resource.data.url is string
+        && request.resource.data.url.size() < 300
+        && request.resource.data.url.matches('https?://[^ ]+');
+      allow delete: if request.auth != null && request.auth.uid == hostUid;
+    }
+
+    match /joinCodes/{codeHash} {
+      allow get: if request.auth != null;
+      allow create: if request.auth != null
+        && codeHash.matches('[0-9a-f]{64}')
+        && request.resource.data.keys().hasOnly(['serverId', 'roomId', 'hostUid', 'expiresAt'])
+        && request.resource.data.hostUid == request.auth.uid;
+      allow update: if request.auth != null
+        && resource.data.hostUid == request.auth.uid
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['serverId', 'roomId', 'hostUid', 'expiresAt']);
+      allow delete: if request.auth != null && resource.data.hostUid == request.auth.uid;
     }
   }
 }

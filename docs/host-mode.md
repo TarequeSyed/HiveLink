@@ -106,3 +106,8 @@ hivelink setup antigravity --remove
 hivelink daemon stop
 # optional: delete %USERPROFILE%\.hivelink (credentials, host data)
 ```
+
+## With Google sign-in (after the owner configures Firebase)
+
+Everyone runs `hivelink login` once (it opens the browser). The host runs `hivelink host --room "My Project" --tunnel cloudflare`, and teammates join with only the code: `hivelink join ABCDE-FGHJK`. If the host's address changes, teammates just run `hivelink reconnect`. Setup: `docs/firebase-setup.md`.
+

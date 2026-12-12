@@ -78,6 +78,14 @@ export class CredentialStore {
   profile(serverUrl: string): Profile | undefined {
     return this.read().profiles[normalizeServerUrl(serverUrl)];
   }
+  /** The Google sign-in profile (stored under "google:<projectId>"), if any. */
+  googleProfile(): Profile | undefined {
+    const k = this.googleProfileKey();
+    return k ? this.read().profiles[k] : undefined;
+  }
+  googleProfileKey(): string | undefined {
+    return Object.keys(this.read().profiles).find((k) => k.startsWith("google:"));
+  }
   setProfile(serverUrl: string, p: Profile) {
     this.update((c) => (c.profiles[normalizeServerUrl(serverUrl)] = p));
   }
