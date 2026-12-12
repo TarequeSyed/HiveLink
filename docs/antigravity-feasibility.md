@@ -59,14 +59,27 @@ Measured with `agy usage`, the only quota data Antigravity exposes. It reports w
 
 Turns run: 8 in total, all `gemini-4-hydrogen-low` at effort low. 5 succeeded (p1, p2, p3 resume, p4, p5). 3 were early p1 attempts where MCP was denied for permission reasons, and each still made at least one model call. One more attempt hung in the interactive first-run screen and was killed. Its hook never fired, so it most likely made no model call.
 
-## Remaining gap
+## IDE GUI test (two windows), 2026-12-12 10:57 to 11:04 UTC
 
-**Antigravity IDE GUI.** I could not drive the IDE window. To close this gap (about 2 minutes, 2 prompts):
+Setup: Antigravity IDE 1.107.0, two windows. Window A opened `C:\Tareque Files\HiveLink-Test-A` (Ada, `hivelink-ada`, `sess-ada-1`). Window B opened `C:\Tareque Files\HiveLink-Test-B` (Bo, `hivelink-bo`, `sess-bo-1`). Both are in `room-alpha`. The owner typed the 3 prompts in `integrations/antigravity/live-test/ide-prompts.md`. Evidence comes from the server's stored items and the hook logs (`.hivelink/ide/evidence.txt`). The agents' chat replies were not collected: the owner did not paste them, and the owner declined my request to read the conversation transcripts.
 
-1. Re-run the setup (`integrations/antigravity/SETUP.md`, steps 1 to 3) for `sess-ada-1`.
-2. Open the IDE on `.hivelink/live/ada-ws`, start a new conversation and type: `Call get_project_context from the hivelink server and list the decisions.` Approve the MCP prompt.
-3. Confirm the tools are listed, the call succeeds, and `.hivelink/live/ada-ws/.hivelink/hook.log` gains a `SessionStart` line.
-4. Undo with the recovery steps in SETUP.md.
+| # | Test | Result | Evidence |
+|---|---|---|---|
+| I1 | IDE loads HiveLink MCP servers from the global config | **verified live** | Adapter logs: client `antigravity-client v1.0.0` initialized both servers in each window at 10:57. Each window started 3 processes per server. |
+| I2 | Ada to Bo through MCP | **verified live** | Server r1 at 11:00:19, decision `NONCE-IDE-A1`, author `sess-ada-1` (taken from the token). |
+| I3 | Session-start injection in the IDE | **verified live (delivery)** | Window B hook: `SessionStart conv=29e36425 11:00:36 polled since=0 injected=1`. That was 17 s after r1, before any tool call in that conversation. The agent's YES/NO answer was not collected. |
+| I4 | Bo to Ada through MCP | **verified live** | Server r2 at 11:00:42, message `NONCE-IDE-B1`, author `sess-bo-1`. |
+| I5 | Follow-up in an existing IDE conversation gets new items | **verified live (delivery)** | Window A, same conversation `b8c8fc8e`: `PreInvocation inv=0 11:04:04 polled since=0 injected=2 cursor=2`. No SessionStart fired for the follow-up. |
+| I6 | Idle IDE conversation receives nothing | **verified live** | Window A had no hook entries from 11:00:19 to 11:04:04, although r2 arrived at 11:00:42. |
+| I7 | Per-workspace hook identity | **verified live** | Each window's hook wrote only to its own folder's `.hivelink/` and used that folder's `connection.json`. |
+
+Observations specific to the IDE:
+- MCP is global. Both windows started both `hivelink-ada` and `hivelink-bo`. In Phase 1, identity separation for MCP calls relies on the prompt naming the server. The hook is per workspace.
+- Adapter `cwd` is the workspace folder (verified, both windows). The client does **not** advertise MCP `roots` (`rootsSupported:false`). Phase 2 can bind one global `hivelink` server to the workspace through `cwd`/`.hivelink`, but not through roots.
+- The IDE starts 3 adapter processes per server per window (12 total for 2 servers and 2 windows). The Phase 2 local daemon should share one connection instead of having each process poll.
+- Window A's first turn polled before r1 existed (SessionStart items=0). The decision Ada published herself was then delivered back to her in step 3 (`injected=2`). The hook does not yet filter the caller's own items. That is harmless, but it wastes context, so filter it in Phase 2.
+- **Not verified in the IDE:** that the model *read* the injected text. That was verified with the CLI (tests 4, 6, 8 above). In the IDE only delivery is verified, because the replies were not collected.
+- Mid-turn injection was not repeated in the IDE, to save credits. It was verified with the CLI (test 8).
 
 ## Reproduce the CLI live test
 
