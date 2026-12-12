@@ -61,15 +61,16 @@ Turns run: 8 in total, all `gemini-4-hydrogen-low` at effort low. 5 succeeded (p
 
 ## IDE GUI test (two windows), 2026-12-12 10:57 to 11:04 UTC
 
-Setup: Antigravity IDE 1.107.0, two windows. Window A opened `C:\Tareque Files\HiveLink-Test-A` (Ada, `hivelink-ada`, `sess-ada-1`). Window B opened `C:\Tareque Files\HiveLink-Test-B` (Bo, `hivelink-bo`, `sess-bo-1`). Both are in `room-alpha`. The owner typed the 3 prompts in `integrations/antigravity/live-test/ide-prompts.md`. Evidence comes from the server's stored items and the hook logs (`.hivelink/ide/evidence.txt`). The agents' chat replies were not collected: the owner did not paste them, and the owner declined my request to read the conversation transcripts.
+Setup: Antigravity IDE 1.107.0, two windows. Window A opened `C:\Tareque Files\HiveLink-Test-A` (Ada, `hivelink-ada`, `sess-ada-1`). Window B opened `C:\Tareque Files\HiveLink-Test-B` (Bo, `hivelink-bo`, `sess-bo-1`). Both are in `room-alpha`. The owner typed the 3 prompts in `integrations/antigravity/live-test/ide-prompts.md`. Evidence comes from the server's stored items, the hook logs (`.hivelink/ide/evidence.txt`) and the agents' replies as pasted by the owner. The conversation transcripts were not read.
 
 | # | Test | Result | Evidence |
 |---|---|---|---|
+| I0 | Ada's identity in the IDE | **verified live** | Ada's agent reported `roomId room-alpha`, `identity.sessionId sess-ada-1`, revision 1. |
 | I1 | IDE loads HiveLink MCP servers from the global config | **verified live** | Adapter logs: client `antigravity-client v1.0.0` initialized both servers in each window at 10:57. Each window started 3 processes per server. |
 | I2 | Ada to Bo through MCP | **verified live** | Server r1 at 11:00:19, decision `NONCE-IDE-A1`, author `sess-ada-1` (taken from the token). |
-| I3 | Session-start injection in the IDE | **verified live (delivery)** | Window B hook: `SessionStart conv=29e36425 11:00:36 polled since=0 injected=1`. That was 17 s after r1, before any tool call in that conversation. The agent's YES/NO answer was not collected. |
+| I3 | Session-start injection in the IDE | **verified live** | Window B hook: `SessionStart conv=29e36425 11:00:36 polled since=0 injected=1`. Asked before any tool call, Bo's agent answered YES and quoted `[decision r1] Ada (frontend): IDs are strings - userId is a string everywhere. NONCE-IDE-A1`. It then reported `sess-bo-1` and revision 2. |
 | I4 | Bo to Ada through MCP | **verified live** | Server r2 at 11:00:42, message `NONCE-IDE-B1`, author `sess-bo-1`. |
-| I5 | Follow-up in an existing IDE conversation gets new items | **verified live (delivery)** | Window A, same conversation `b8c8fc8e`: `PreInvocation inv=0 11:04:04 polled since=0 injected=2 cursor=2`. No SessionStart fired for the follow-up. |
+| I5 | Follow-up in an existing IDE conversation gets new items | **verified live** | Window A, same conversation `b8c8fc8e`: `PreInvocation inv=0 11:04:04 polled since=0 injected=2 cursor=2`. No SessionStart fired for the follow-up. Asked before any tool call, Ada's agent answered YES and quoted `[message r2] Bo (backend): ... NONCE-IDE-B1`. Its `read_messages since_revision 1` then returned only r2 from `sess-bo-1`, which is the correct incremental result. |
 | I6 | Idle IDE conversation receives nothing | **verified live** | Window A had no hook entries from 11:00:19 to 11:04:04, although r2 arrived at 11:00:42. |
 | I7 | Per-workspace hook identity | **verified live** | Each window's hook wrote only to its own folder's `.hivelink/` and used that folder's `connection.json`. |
 
@@ -78,7 +79,6 @@ Observations specific to the IDE:
 - Adapter `cwd` is the workspace folder (verified, both windows). The client does **not** advertise MCP `roots` (`rootsSupported:false`). Phase 2 can bind one global `hivelink` server to the workspace through `cwd`/`.hivelink`, but not through roots.
 - The IDE starts 3 adapter processes per server per window (12 total for 2 servers and 2 windows). The Phase 2 local daemon should share one connection instead of having each process poll.
 - Window A's first turn polled before r1 existed (SessionStart items=0). The decision Ada published herself was then delivered back to her in step 3 (`injected=2`). The hook does not yet filter the caller's own items. That is harmless, but it wastes context, so filter it in Phase 2.
-- **Not verified in the IDE:** that the model *read* the injected text. That was verified with the CLI (tests 4, 6, 8 above). In the IDE only delivery is verified, because the replies were not collected.
 - Mid-turn injection was not repeated in the IDE, to save credits. It was verified with the CLI (test 8).
 
 ## Reproduce the CLI live test

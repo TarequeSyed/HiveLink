@@ -12,7 +12,7 @@ Done and evidenced:
 - The live test found and fixed 3 hook defects: the cursor skipped pre-start messages, a truncated page skipped items, and the global plugin wrote files into unrelated workspaces. Regression tests were added and shown to fail on the old code.
 - Antigravity config restored byte-identical to the backup after the test.
 
-- IDE (2026-12-12): two windows, Ada and Bo in one room. Messages went both ways through MCP. Hook delivery was confirmed at SessionStart and on a follow-up turn, and an idle conversation received nothing. The agents' IDE replies were not collected, so the model reading the injected text is verified with the CLI only.
+- IDE (2026-12-12): two windows, Ada and Bo in one room. Messages went both ways through MCP. Hook delivery was confirmed at SessionStart and on a follow-up turn, and an idle conversation received nothing. Both IDE agents quoted the injected update before calling any tool.
 
 Carry into Phase 2:
 - Key the hook cursor per conversation, or move it into the local daemon.
