@@ -4,7 +4,7 @@
  * This does NOT prove Antigravity invokes it; that needs the live IDE test.
  */
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -58,10 +58,12 @@ afterAll(async () => {
 });
 
 describe("antigravity hook script", () => {
-  it("fails open with {} when no connection file exists", async () => {
+  it("fails open with {} and creates no files in a workspace that is not connected", async () => {
     const r = await runHook({ hookEventName: "SessionStart" });
     expect(r.status).toBe(0);
     expect(r.out).toEqual({});
+    // The plugin is installed globally, so it must not touch unrelated workspaces.
+    expect(existsSync(join(ws, ".hivelink"))).toBe(false);
   });
 
   it("injects teammates' decisions as a system message at SessionStart, flagged as untrusted", async () => {
@@ -95,6 +97,47 @@ describe("antigravity hook script", () => {
     const text: string = second.out["injectSteps"][0].systemMessage.systemMessage;
     expect(text).toContain("Backend endpoint is ready.");
     expect(text).not.toContain("IDs are strings");
+  });
+
+  it("regression: a message posted before SessionStart is delivered, not skipped by the cursor", async () => {
+    // Live-test finding: SessionStart fetched decisions only but advanced the cursor to the
+    // room revision, so a message posted just before the session started was never injected.
+    const tokenFile = join(ws, "b.token");
+    connect(url, tokenFile);
+    const statePath = join(ws, ".hivelink", "hook-state.json");
+    const before = JSON.parse(readFileSync(statePath, "utf8")) as { lastRevision: number };
+    await new HiveLinkClient({ serverUrl: url, token: tokenA }).post({
+      requestId: "req-hook-0003",
+      kind: "message",
+      body: "posted before session start NONCE-PRESTART",
+    });
+    const start = await runHook({ hookEventName: "SessionStart" });
+    const text: string = start.out["injectSteps"][0].systemMessage.systemMessage;
+    expect(text).toContain("NONCE-PRESTART");
+    expect(text).toContain("IDs are strings"); // decisions re-surfaced as baseline context
+    const after = JSON.parse(readFileSync(statePath, "utf8")) as { lastRevision: number };
+    expect(after.lastRevision).toBeGreaterThan(before.lastRevision);
+  });
+
+  it("regression: a truncated page advances the cursor only past delivered items", async () => {
+    const tokenFile = join(ws, "b.token");
+    connect(url, tokenFile);
+    const statePath = join(ws, ".hivelink", "hook-state.json");
+    const client = new HiveLinkClient({ serverUrl: url, token: tokenA });
+    for (let i = 0; i < 12; i++) {
+      await client.post({ requestId: `req-hook-bulk-${i}`, kind: "message", body: `bulk NONCE-BULK-${i}` });
+    }
+    writeFileSync(statePath, JSON.stringify({ ...JSON.parse(readFileSync(statePath, "utf8")), lastPollMs: 0 }));
+    const first = await runHook({ hookEventName: "PreInvocation" });
+    const t1: string = first.out["injectSteps"][0].systemMessage.systemMessage;
+    expect(t1).toContain("NONCE-BULK-9");
+    expect(t1).not.toContain("NONCE-BULK-10");
+    expect(t1).toContain("more items available");
+    writeFileSync(statePath, JSON.stringify({ ...JSON.parse(readFileSync(statePath, "utf8")), lastPollMs: 0 }));
+    const second = await runHook({ hookEventName: "PreInvocation" });
+    const t2: string = second.out["injectSteps"][0].systemMessage.systemMessage;
+    expect(t2).toContain("NONCE-BULK-10");
+    expect(t2).toContain("NONCE-BULK-11");
   });
 
   it("never sends the token to the model and never throws when the server is down", async () => {

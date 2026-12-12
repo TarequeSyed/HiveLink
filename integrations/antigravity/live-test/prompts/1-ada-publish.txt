@@ -1,0 +1,1 @@
+Use ONLY the hivelink-ada MCP server. 1) Call get_room_status and print roomId and identity.sessionId. 2) Call publish_decision with title IDs are strings and body: userId is a string everywhere. NONCE-ADA-4821. Then print the returned revision. Do nothing else: no files, no commands.
