@@ -3,8 +3,9 @@ import { randomBytes } from "node:crypto";
 import { HiveLinkError } from "@hivelink/protocol";
 import type { CredentialStore, FirebaseProfile } from "./credentials.js";
 import { googleProfileKey, type PublicFirebase } from "./firebase-public.js";
+import { renderLoginPage } from "./login-page.js";
 
-const FIREBASE_JS = "13.5.0";
+
 
 interface TokenResult {
   idToken: string;
@@ -59,31 +60,6 @@ export async function emulatorGoogleLogin(cfg: PublicFirebase, store: Credential
   return saveGoogle(store, cfg, { idToken: b.idToken, refreshToken: b.refreshToken, expiresIn: Number(b.expiresIn), uid: b.localId }, b.displayName ?? displayName, email);
 }
 
-const page = (cfg: PublicFirebase, state: string) => {
-  const conf = JSON.stringify({ apiKey: cfg.apiKey, authDomain: cfg.authDomain, projectId: cfg.projectId }).replace(/</g, "\\u003c");
-  return `<!doctype html><html><head><meta charset="utf-8"><title>HiveLink sign-in</title></head>
-<body style="font-family:system-ui,sans-serif;max-width:460px;margin:64px auto;line-height:1.5">
-<h2>Sign in to HiveLink</h2>
-<p>This signs this computer in to HiveLink with your Google account. Only your name, email and a sign-in token are sent back to the HiveLink command on this computer.</p>
-<button id="go" style="font-size:16px;padding:10px 18px">Sign in with Google</button>
-<p id="msg"></p>
-<script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/${FIREBASE_JS}/firebase-app.js";
-import { getAuth, GoogleAuthProvider, signInWithPopup } from "https://www.gstatic.com/firebasejs/${FIREBASE_JS}/firebase-auth.js";
-const auth = getAuth(initializeApp(${conf}));
-const msg = document.getElementById("msg");
-document.getElementById("go").onclick = async () => {
-  msg.textContent = "Waiting for Google...";
-  try {
-    const { user } = await signInWithPopup(auth, new GoogleAuthProvider());
-    const res = await fetch("/callback", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ state: ${JSON.stringify(state)}, uid: user.uid, displayName: user.displayName || "", email: user.email || "", refreshToken: user.refreshToken }) });
-    msg.textContent = res.ok ? "Signed in. You can close this tab and go back to the terminal." : "HiveLink rejected the sign-in: " + (await res.text());
-  } catch (e) { msg.textContent = "Sign-in failed: " + (e && e.message ? e.message : e); }
-};
-</script></body></html>`;
-};
-
 function readBody(req: IncomingMessage, max = 16 * 1024): Promise<string> {
   return new Promise((resolve, reject) => {
     let data = "";
@@ -121,7 +97,7 @@ export async function browserGoogleLogin(
       }
       const url = new URL(req.url ?? "/", `http://localhost:${port}`);
       if (req.method === "GET" && url.pathname === "/login" && url.searchParams.get("state") === state) {
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" }).end(page(cfg, state));
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" }).end(renderLoginPage(cfg, state));
         return;
       }
       if (req.method === "POST" && url.pathname === "/callback") {

@@ -17,7 +17,7 @@ export default tseslint.config(
   { files: ["**/*.js", "**/*.mjs", "vitest.config.ts", "vitest.firebase.config.ts"], ...tseslint.configs.disableTypeChecked },
   {
     files: ["integrations/**/*.mjs", "scripts/**/*.mjs"],
-    languageOptions: { globals: { process: "readonly", Buffer: "readonly", fetch: "readonly", AbortSignal: "readonly", URLSearchParams: "readonly" } },
+    languageOptions: { globals: { process: "readonly", Buffer: "readonly", fetch: "readonly", AbortSignal: "readonly", URLSearchParams: "readonly", URL: "readonly", console: "readonly" } },
   },
   {
     // Test code reads untyped JSON from HTTP responses; explicit `any` stays forbidden.

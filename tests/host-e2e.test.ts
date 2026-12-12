@@ -42,7 +42,7 @@ async function cli(who: Who, args: string[]) {
 /** Starts `hivelink host` and resolves with its output once it has printed the join command. */
 function host(who: Who, args: string[]): Promise<{ proc: ChildProcess; out: string }> {
   return new Promise((resolvePromise, reject) => {
-    const proc = spawn(process.execPath, [CLI, "host", ...args], { cwd: repos[who], env: { ...process.env, HIVELINK_HOME: homes[who] } });
+    const proc = spawn(process.execPath, [CLI, "host", "--auth", "invite", ...args], { cwd: repos[who], env: { ...process.env, HIVELINK_HOME: homes[who] } });
     hosts.push(proc);
     let out = "";
     const timer = setTimeout(() => reject(new Error(`host did not become ready:\n${out}`)), 45_000);

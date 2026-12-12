@@ -9,3 +9,4 @@ export { daemonClientFor, daemonHealthy, daemonStatus, ensureDaemon, readDaemonI
 export { loadPublicFirebase, googleProfileKey, PROD_IDENTITY, type PublicFirebase } from "./firebase-public.js";
 export { browserGoogleLogin, emulatorGoogleLogin, refreshWith } from "./google-login.js";
 export { Registry } from "./registry.js";
+export { renderLoginPage, FIREBASE_JS_VERSION } from "./login-page.js";
