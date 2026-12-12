@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
@@ -25,7 +26,23 @@ export interface PublicFirebase {
 }
 
 export const PROD_IDENTITY = "https://identitytoolkit.googleapis.com";
-const DEFAULT_FILE = fileURLToPath(new URL("../../../config/firebase.public.json", import.meta.url));
+/**
+ * Finds config/firebase.public.json by walking up from this module's folder. In the
+ * repository the module lives in packages/local-daemon/dist; in a copied or zipped
+ * install it may sit deeper, in node_modules/@hivelink/local-daemon/dist. Walking
+ * up handles both.
+ */
+export function findConfigFile(start = dirname(fileURLToPath(import.meta.url))): string | undefined {
+  let dir = start;
+  for (let i = 0; i < 8; i++) {
+    const candidate = join(dir, "config", "firebase.public.json");
+    if (existsSync(candidate)) return candidate;
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+  return undefined;
+}
 
 /**
  * Loads the config from HIVELINK_FIREBASE_CONFIG (JSON or a file path) or from
@@ -38,7 +55,10 @@ export function loadPublicFirebase(env: NodeJS.ProcessEnv = process.env): Public
   let text: string | undefined;
   if (raw?.trim().startsWith("{")) text = raw;
   else if (raw) text = readFileSync(raw, "utf8");
-  else if (existsSync(DEFAULT_FILE)) text = readFileSync(DEFAULT_FILE, "utf8");
+  else {
+    const file = findConfigFile();
+    if (file) text = readFileSync(file, "utf8");
+  }
   if (!text) return undefined;
   const parsed = PublicConfigSchema.safeParse(JSON.parse(text));
   if (!parsed.success) return undefined;

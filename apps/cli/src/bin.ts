@@ -229,7 +229,8 @@ program
       if (!explicit && !existing) {
         // Code only: find the host through the registry (requires Google sign-in).
         const fb = loadPublicFirebase();
-        if (!fb || !creds.googleProfile()) {
+        if (!fb) throw new HiveLinkError("INVALID_INPUT", "Google sign-in is not configured in this HiveLink copy (config/firebase.public.json not found). Paste the full join link from the host instead.");
+        if (!creds.googleProfile()) {
           throw new HiveLinkError("UNAUTHENTICATED", "To join with only a code, sign in first: hivelink login. (Or paste the full join link from the host.)");
         }
         const reg = new Registry(fb, () => freshIdToken(GOOGLE, creds));

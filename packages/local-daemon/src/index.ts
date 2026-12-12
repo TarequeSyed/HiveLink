@@ -6,7 +6,7 @@ export { detectRepo, ensureGitignored, findProjectConfig, gitTopLevel, writeProj
 export { RoomConnection, type ConnectionState } from "./connection.js";
 export { Daemon, DaemonInfoSchema, DAEMON_VERSION, LocalError, WORKSPACE_HEADER, type BindingStatus, type DaemonInfo, type DaemonOptions } from "./daemon.js";
 export { daemonClientFor, daemonHealthy, daemonStatus, ensureDaemon, readDaemonInfo, reloadDaemon, stopDaemon } from "./client.js";
-export { loadPublicFirebase, googleProfileKey, PROD_IDENTITY, type PublicFirebase } from "./firebase-public.js";
+export { loadPublicFirebase, findConfigFile, googleProfileKey, PROD_IDENTITY, type PublicFirebase } from "./firebase-public.js";
 export { browserGoogleLogin, emulatorGoogleLogin, refreshWith } from "./google-login.js";
 export { Registry } from "./registry.js";
 export { renderLoginPage, FIREBASE_JS_VERSION } from "./login-page.js";
