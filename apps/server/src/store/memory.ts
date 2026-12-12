@@ -46,6 +46,12 @@ export class MemoryStore implements Store {
   private readonly invites = new Map<string, InviteRecord>(); // codeHash -> invite
   private readonly sessions = new Map<string, SessionRecord>(); // tokenHash -> session
   private readonly listeners = new Set<EventListener>();
+  private readonly newId: () => string;
+
+  /** `newId` is injectable so a journal replay reproduces identical item ids. */
+  constructor(opts: { newId?: () => string } = {}) {
+    this.newId = opts.newId ?? randomUUID;
+  }
 
   private state(roomId: string): RoomState {
     const s = this.rooms.get(roomId);
@@ -154,6 +160,10 @@ export class MemoryStore implements Store {
       });
     }
     return Promise.resolve(true);
+  }
+
+  peekInvite(codeHash: string, now: Date) {
+    return Promise.resolve(checkInvite(this.invites.get(codeHash), now) === undefined);
   }
 
   redeemInvite(input: { codeHash: string; user: UserRef; repo?: RepoIdentity; allowRepoMismatch: boolean; now: Date }): Promise<RedeemResult> {
@@ -265,7 +275,7 @@ export class MemoryStore implements Store {
       if (!ev?.item) return Promise.reject(new NotFoundError("item"));
       return Promise.resolve({ item: clone(ev.item), revision: s.room.revision, duplicate: true });
     }
-    const ev = this.append(s, (r) => buildItemEvent(r, randomUUID(), author, req, now));
+    const ev = this.append(s, (r) => buildItemEvent(r, this.newId(), author, req, now));
     s.requests.set(key, { fingerprint: fp, revision: ev.revision });
     if (!ev.item) return Promise.reject(new Error("item event without item"));
     return Promise.resolve({ item: clone(ev.item), revision: s.room.revision, duplicate: false });

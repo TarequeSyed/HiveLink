@@ -4,6 +4,7 @@ import websocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
 import { z, ZodError } from "zod";
 import {
+  CreateAccountRequestSchema,
   CreateInviteRequestSchema,
   CreateRoomRequestSchema,
   CreateSessionRequestSchema,
@@ -14,6 +15,7 @@ import {
   PostItemRequestSchema,
   PROTOCOL_VERSION,
   redactSecrets,
+  type AccountCreated,
   type ErrorBody,
   type ErrorCode,
   type Identity,
@@ -29,6 +31,7 @@ import {
 } from "@hivelink/protocol";
 import { hashSecret, newId, newInviteCode, newSessionToken, roomIdFor } from "./credentials.js";
 import type { IdentityVerifier, VerifiedUser } from "./identity.js";
+import type { LocalAccountVerifier } from "./local-accounts.js";
 import { presenceOf, PRESENCE_STALE_MS } from "./presence.js";
 import { MemoryStore } from "./store/memory.js";
 import { isActive } from "./store/rules.js";
@@ -57,6 +60,10 @@ export interface ServerOptions {
   presenceStaleMs?: number;
   logger?: boolean;
   logStream?: { write(msg: string): void };
+  /** Host mode: enables POST /v1/accounts (account creation gated by a valid invite). */
+  accounts?: LocalAccountVerifier;
+  /** Proxies whose X-Forwarded-For is trusted, e.g. a local tunnel client on loopback. */
+  trustProxy?: string[];
 }
 
 const STATUS_FOR: Record<ErrorCode, number> = {
@@ -119,6 +126,7 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
 
   const app = Fastify({
     bodyLimit: 64 * 1024,
+    ...(opts.trustProxy ? { trustProxy: opts.trustProxy } : {}),
     logger: opts.logger
       ? {
           level: "info",
@@ -155,7 +163,7 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   app.setNotFoundHandler((_req, reply) => send(reply, "NOT_FOUND", "Route not found"));
 
   // ---- authentication -------------------------------------------------------
-  const PUBLIC = new Set(["/healthz", "/v1/config"]);
+  const PUBLIC = new Set(["/healthz", "/v1/config", "/join", ...(opts.accounts ? ["/v1/accounts"] : [])]);
 
   async function sessionFor(token: string): Promise<SessionRecord | undefined> {
     const hash = hashSecret(token);
@@ -218,7 +226,26 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   app.get("/healthz", () => ({ ok: true }));
   app.get("/v1/config", (): ServerConfig => ({ protocolVersion: PROTOCOL_VERSION, authMode: opts.identity.mode, ...opts.identity.publicConfig() }));
 
-  // ---- human (Firebase ID token) routes ------------------------------------
+  // Someone opened a join link in a browser. The invite code is in the URL fragment and never reaches us.
+  app.get("/join", (_req, reply) =>
+    reply.type("text/plain; charset=utf-8").send("This is a HiveLink join link. Copy the whole link and run:\n\n  hivelink join \"<link>\"\n"),
+  );
+
+  if (opts.accounts) {
+    const accounts = opts.accounts;
+    app.post(
+      "/v1/accounts",
+      { config: { rateLimit: { max: opts.joinRateLimitMax ?? 10, timeWindow: "1 minute", keyGenerator: (req: FastifyRequest) => `acct:${req.ip}` } } },
+      async (req, reply) => {
+        const body = CreateAccountRequestSchema.parse(req.body);
+        if (!(await store.peekInvite(hashSecret(body.code), now()))) fail("NOT_FOUND", "Invite code is invalid or has expired");
+        const created: AccountCreated = accounts.createAccount(body.displayName);
+        return reply.status(201).send(created);
+      },
+    );
+  }
+
+  // ---- human (signed-in user) routes ----------------------------------------
   app.post("/v1/rooms", async (req, reply) => {
     const user = userOf(req);
     const body = CreateRoomRequestSchema.parse(req.body);

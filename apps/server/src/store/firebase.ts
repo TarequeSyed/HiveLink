@@ -251,6 +251,12 @@ export class FirebaseStore implements Store {
     });
   }
 
+  async peekInvite(codeHash: string, now: Date) {
+    const snap = await this.db.collection("invites").doc(codeHash).get();
+    this.usage.firestoreReads++;
+    return checkInvite(snap.exists ? (snap.data() as InviteRecord) : undefined, now) === undefined;
+  }
+
   async redeemInvite(input: { codeHash: string; user: UserRef; repo?: RepoIdentity; allowRepoMismatch: boolean; now: Date }): Promise<RedeemResult> {
     const inviteRef = this.db.collection("invites").doc(input.codeHash);
     // Resolve the room outside the transaction (the invite's room never changes),

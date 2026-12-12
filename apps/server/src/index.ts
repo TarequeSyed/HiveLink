@@ -6,3 +6,5 @@ export { MemoryStore } from "./store/memory.js";
 export { FirebaseStore, newUsageCounters, type UsageCounters } from "./store/firebase.js";
 export { loadServerConfig, startServer, type ServerEnvConfig } from "./main.js";
 export * from "./store/types.js";
+export { FileStore } from "./store/file.js";
+export { LocalAccountVerifier } from "./local-accounts.js";

@@ -198,7 +198,9 @@ export type ListEventsResponse = z.infer<typeof ListEventsResponseSchema>;
 /** Public, non-secret server configuration so users never configure Firebase themselves. */
 export const ServerConfigSchema = z.object({
   protocolVersion: z.number().int(),
-  authMode: z.enum(["emulator", "firebase", "test"]),
+  authMode: z.enum(["emulator", "firebase", "test", "local"]),
+  /** Stable random identity of this server. Clients check it before sending credentials to a changed URL. */
+  serverId: z.string().optional(),
   firebaseProjectId: z.string().optional(),
   firebaseApiKey: z.string().optional(),
   authEmulatorUrl: z.string().optional(),
@@ -214,3 +216,27 @@ export const ProjectConfigSchema = z.object({
 });
 export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;
 export const PROJECT_CONFIG_FILE = "hivelink.config.json";
+
+
+/** Host mode: creating an account requires a currently valid invite code (it is not consumed). */
+export const CreateAccountRequestSchema = z.object({
+  displayName: z.string().trim().min(1).max(60),
+  code: InviteCodeSchema,
+});
+export const AccountCreatedSchema = z.object({ uid: z.string(), token: z.string() });
+export type AccountCreated = z.infer<typeof AccountCreatedSchema>;
+
+/**
+ * Parses a join link `https://host.example/join#ABCDE-FGHJK` or a bare code.
+ * The code is in the URL fragment, which HTTP clients never send to a server.
+ */
+export function parseJoinLink(input: string): { serverUrl?: string; code: string } {
+  const s = input.trim();
+  const hash = s.indexOf("#");
+  if (hash < 0 || !/^https?:\/\//i.test(s)) return { code: s };
+  const url = new URL(s.slice(0, hash));
+  const path = url.pathname.replace(/\/+$/, "").replace(/\/join$/, "");
+  return { serverUrl: `${url.origin}${path}`, code: s.slice(hash + 1) };
+}
+
+export const joinLink = (serverUrl: string, code: string) => `${serverUrl.replace(/\/+$/, "")}/join#${code}`;

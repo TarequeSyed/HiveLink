@@ -6,16 +6,20 @@ Status: complete, approved. Live-verified with the Antigravity CLI and the Antig
 
 ## Phase 2: Room management, CLI and local daemon
 
-Status: implemented and tested on the Firebase emulators. Awaiting owner approval. Details and gate evidence: `docs/phase2.md`. Decisions: `docs/adr/0002-phase2-firebase-daemon.md`.
+Status: implemented and tested on the Firebase emulators. Details and gate evidence: `docs/phase2.md`. Decisions: `docs/adr/0002-phase2-firebase-daemon.md`.
 
-- Firebase storage behind a `Store` interface (Firestore for durable state, Realtime Database for presence), with an in-memory implementation. Both pass one contract suite.
-- Rooms, members, roles, invites (hashed, expiring, revocable, limited uses, rate-limited), agent sessions (hashed, expiring, revocable), audit log, repository identity checks.
-- CLI: login (emulator), create, join, status, invite, revoke-session, remove-member, reconnect, leave, logout, daemon, setup antigravity, server.
-- Local daemon: one stream per room, heartbeats, reconnect with resume by revision, loopback API with token, Host and Origin checks. The MCP adapter and hook go through it (identity per workspace, one connection, cursor per conversation, own items not re-injected).
-- Evidence: `npm test` 56 tests, `npm run test:firebase` 21 tests (including the end-to-end gate with a real server restart), lint clean.
+## Phase 2b Step 1: Host mode
 
-Not done or not verified (see `docs/phase2.md`): production Google sign-in; a live IDE re-test of the daemon-based adapter and hook; multi-instance server.
+Status: implemented and tested. Awaiting owner approval. Architecture: Amendment 2, `docs/adr/0003-host-mode.md`. Instructions for two laptops: `docs/host-mode.md`.
+
+- `hivelink host`: the server runs on the host's laptop (loopback only), with durable local storage (journal), host-issued accounts, an explicit Cloudflare or ngrok tunnel or `--public-url`, and one join link.
+- `hivelink join "<link>"` creates the teammate's account automatically. `hivelink reconnect --server "<new link>"` follows a changed address after a server identity check.
+- Evidence: `npm test` 10 files, 84 tests, including `tests/host-e2e.test.ts` (real CLI processes: host, join by link, MCP both ways, host killed and restarted, address change, impostor server refused, leave and rejoin). `npm run test:firebase` 21 tests. Lint clean.
+- Not verified: a real cloudflared or ngrok tunnel (a fake tunnel client is tested), a second physical laptop, macOS or Linux.
+
+Next (not started): Step 2 Google sign-in (needs the owner's Firebase project); later, successor handover and takeover plus the encrypted Firebase backup.
 
 ## Architecture amendments
 
-- Amendment 1: Firebase (Auth, Firestore, Realtime Database, Admin SDK) replaces PostgreSQL and Drizzle from Phase 2. Recorded in `HiveLink_MASTER_PROMPT.md`.
+- Amendment 1: Firebase replaces PostgreSQL and Drizzle (Phase 2).
+- Amendment 2: host mode. The host laptop is the server, with local storage, tunnels, Firebase Auth for identity later, and handover and backup later.

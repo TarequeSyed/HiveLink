@@ -95,7 +95,7 @@ export type EventListener = (roomId: string, event: StoredEvent) => void;
  * a room event with the next monotonic revision, atomically.
  */
 export interface Store {
-  readonly kind: "memory" | "firebase";
+  readonly kind: "memory" | "firebase" | "file";
   createRoom(input: { roomId: string; name: string; owner: UserRef; repo?: RepoIdentity; now: Date }): Promise<{
     room: RoomRecord;
     created: boolean;
@@ -108,6 +108,8 @@ export interface Store {
   createInvite(invite: InviteRecord): Promise<void>;
   listInvites(roomId: string): Promise<InviteRecord[]>;
   revokeInvite(roomId: string, inviteId: string, actorUid: string, now: Date): Promise<boolean>;
+  /** Read-only: whether an invite could currently be redeemed (used to gate host-mode account creation). */
+  peekInvite(codeHash: string, now: Date): Promise<boolean>;
   /** Atomic: validates the invite, consumes one use and adds the member. */
   redeemInvite(input: {
     codeHash: string;

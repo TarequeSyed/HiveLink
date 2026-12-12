@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { HiveLinkError, ServerConfigSchema, type ServerConfig } from "@hivelink/protocol";
-import type { CredentialStore, Profile } from "./credentials.js";
+import type { CredentialStore, FirebaseProfile, Profile } from "./credentials.js";
 import { normalizeServerUrl } from "./credentials.js";
 
 const PROD_IDENTITY = "https://identitytoolkit.googleapis.com";
@@ -39,7 +39,7 @@ export async function emulatorGoogleSignIn(
   displayName: string,
   store: CredentialStore,
   fetchImpl: typeof fetch = fetch,
-): Promise<Profile> {
+): Promise<FirebaseProfile> {
   const cfg = await fetchServerConfig(serverUrl, fetchImpl);
   if (cfg.authMode !== "emulator" || !cfg.authEmulatorUrl) {
     throw new HiveLinkError(
@@ -67,7 +67,8 @@ export async function emulatorGoogleSignIn(
   });
   if (!res.ok) throw new HiveLinkError("UNAUTHENTICATED", `Emulator sign-in failed (HTTP ${res.status})`);
   const body = (await res.json()) as IdpResponse;
-  const profile: Profile = {
+  const profile: FirebaseProfile = {
+    kind: "firebase",
     uid: body.localId,
     displayName: body.displayName ?? displayName,
     email: body.email ?? email,
@@ -84,7 +85,8 @@ export async function emulatorGoogleSignIn(
 /** Returns a valid Firebase ID token for the server, refreshing it if it expires within 2 minutes. */
 export async function freshIdToken(serverUrl: string, store: CredentialStore, fetchImpl: typeof fetch = fetch): Promise<string> {
   const p = store.profile(serverUrl);
-  if (!p) throw new HiveLinkError("UNAUTHENTICATED", `Not signed in to ${serverUrl}. Run: hivelink login --server ${serverUrl}`);
+  if (!p) throw new HiveLinkError("UNAUTHENTICATED", `Not signed in to ${serverUrl}. Run: hivelink join <link> (host mode) or hivelink login --server ${serverUrl}`);
+  if (p.kind === "local") return p.accountToken;
   if (p.idTokenExpiresAt - Date.now() > 120_000) return p.idToken;
   const tokenBase = p.authBase === PROD_IDENTITY ? PROD_SECURETOKEN : `${p.authBase}/securetoken.googleapis.com`;
   const res = await fetchImpl(`${tokenBase}/v1/token?key=${encodeURIComponent(p.apiKey)}`, {
@@ -104,4 +106,49 @@ export async function freshIdToken(serverUrl: string, store: CredentialStore, fe
     idTokenExpiresAt: Date.now() + Number(body.expires_in) * 1000,
   });
   return body.id_token;
+}
+
+
+/**
+ * Host mode: creates an account on the host's server using a valid invite code
+ * (not consumed) and stores the account credential locally.
+ */
+export async function createHostAccount(
+  serverUrl: string,
+  code: string,
+  displayName: string,
+  store: CredentialStore,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Profile> {
+  const cfg = await fetchServerConfig(serverUrl, fetchImpl);
+  if (cfg.authMode !== "local" || !cfg.serverId) throw new HiveLinkError("INVALID_INPUT", "This server is not a HiveLink host-mode server.");
+  let res: Response;
+  try {
+    res = await fetchImpl(`${normalizeServerUrl(serverUrl)}/v1/accounts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ displayName, code }),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    throw new HiveLinkError("OFFLINE", `Cannot reach HiveLink server at ${serverUrl}`);
+  }
+  const body = (await res.json().catch(() => ({}))) as { uid?: string; token?: string; code?: string; message?: string };
+  if (!res.ok || !body.uid || !body.token) {
+    throw new HiveLinkError(res.status === 404 ? "NOT_FOUND" : res.status === 429 ? "RATE_LIMITED" : "INTERNAL", body.message ?? `Account creation failed (HTTP ${res.status})`);
+  }
+  const profile: Profile = { kind: "local", uid: body.uid, displayName, accountToken: body.token, serverId: cfg.serverId };
+  store.setProfile(serverUrl, profile);
+  return profile;
+}
+
+/**
+ * Before sending credentials to a new address of a host-mode server, checks that
+ * it reports the same serverId as the one this machine signed up with.
+ */
+export async function verifySameServer(newUrl: string, expectedServerId: string, fetchImpl: typeof fetch = fetch): Promise<void> {
+  const cfg = await fetchServerConfig(newUrl, fetchImpl);
+  if (cfg.serverId !== expectedServerId) {
+    throw new HiveLinkError("FORBIDDEN", `The server at ${newUrl} is not the same HiveLink server (server id mismatch). Credentials were not sent.`);
+  }
 }

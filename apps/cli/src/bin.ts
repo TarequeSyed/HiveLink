@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { hostname } from "node:os";
-import { basename, resolve } from "node:path";
+import { createWriteStream } from "node:fs";
+import { hostname, userInfo } from "node:os";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
-import { HiveLinkError, type ProjectConfig } from "@hivelink/protocol";
+import { HiveLinkError, joinLink, parseJoinLink, PROJECT_CONFIG_FILE, type ProjectConfig } from "@hivelink/protocol";
 import {
   CredentialStore,
   Daemon,
+  createHostAccount,
+  fetchServerConfig,
+  verifySameServer,
   UserApi,
   daemonStatus,
   detectRepo,
@@ -26,6 +30,7 @@ import {
   writeProjectConfig,
 } from "@hivelink/local-daemon";
 import { setupAntigravity } from "./setup.js";
+import { startTunnel, type Tunnel, type TunnelKind } from "./tunnel.js";
 
 const CLI_ENTRY = fileURLToPath(import.meta.url);
 const home = hivelinkHome();
@@ -169,26 +174,49 @@ program
   );
 
 program
-  .command("join <code>")
-  .description("Join a room with an invite code, from your own clone of the same repository")
-  .option("--server <url>", "HiveLink server URL")
+  .command("join <codeOrLink>")
+  .description("Join a room with a join link (host mode) or an invite code, from your own clone of the same repository")
+  .option("--server <url>", "HiveLink server URL (not needed with a join link)")
+  .option("--name <displayName>", "your display name for teammates (host mode; default: your OS user name)")
   .option("--allow-repo-mismatch", "join even though this clone's origin differs from the room's repository (forks)")
   .option("--force", "replace an existing hivelink.config.json that points at a different room")
-  .action((code: string, o: { server?: string; allowRepoMismatch?: boolean; force?: boolean }) =>
+  .action((link: string, o: { server?: string; name?: string; allowRepoMismatch?: boolean; force?: boolean }) =>
     run(async () => {
+      const parsed = parseJoinLink(link);
+      const code = parsed.code;
       const { root, repo } = await repoContext(process.cwd());
       const existing = findProjectConfig(root);
-      const server = resolveServer(o.server, existing?.config);
+      const server = normalizeServerUrl(parsed.serverUrl ?? resolveServer(o.server, existing?.config));
+      const cfg = await fetchServerConfig(server);
+      if (cfg.authMode === "local") {
+        const prof = creds.profile(server);
+        if (prof && (prof.kind !== "local" || prof.serverId !== cfg.serverId)) {
+          throw new HiveLinkError("CONFLICT", `A different HiveLink server previously answered at ${server}. Run: hivelink logout --server ${server}, then join again.`);
+        }
+        if (!prof) {
+          // Same host server at a new address (for example a new tunnel URL)? Move credentials instead of creating a second account.
+          const moved = Object.entries(creds.read().profiles).find(([, p]) => p.kind === "local" && p.serverId === cfg.serverId);
+          if (moved) {
+            creds.rebind(moved[0], server);
+            out(`Recognized the same host server at a new address; moved this machine's credentials to ${server}.`);
+          } else {
+            const p = await createHostAccount(server, code, o.name ?? userInfo().username, creds);
+            out(`Created your account on the host's server as ${p.displayName}.`);
+          }
+        }
+      }
       const api = new UserApi(server, creds);
       if (!repo) out("warning: no Git 'origin' remote found here; joining will be refused unless --allow-repo-mismatch is given.");
       const res = await api.join({ code, ...(repo ? { repo } : {}), allowRepoMismatch: Boolean(o.allowRepoMismatch) });
       if (existing && existing.root === root && existing.config.roomId !== res.roomId && !o.force) {
         throw new HiveLinkError("CONFLICT", `hivelink.config.json here points at room ${existing.config.roomId}, but the invite is for ${res.roomId}. You are now a member; re-run with --force to relink this clone.`);
       }
-      if (!existing || existing.root !== root || existing.config.roomId !== res.roomId) {
+      if (!existing || existing.root !== root || existing.config.roomId !== res.roomId || normalizeServerUrl(existing.config.serverUrl) !== server) {
         writeProjectConfig(root, { format_version: 1, serverUrl: server, roomId: res.roomId, project: res.roomName });
       }
       const ignored = ensureGitignored(root);
+      // In host mode the server address is per machine (and tunnel URLs change), so the config must not be committed.
+      if (cfg.authMode === "local") ensureGitignored(root, PROJECT_CONFIG_FILE);
       const cred = creds.session(server, res.roomId);
       if (!cred || cred.revoked) await newSession(api, res.roomId, res.roomName, root);
       await ensureDaemon(home, CLI_ENTRY);
@@ -233,10 +261,23 @@ program
 program
   .command("reconnect")
   .description("Restore this machine's connection; creates a new agent session if the old one was revoked or lost")
-  .action(() =>
+  .option("--server <urlOrLink>", "new address of a host-mode server (for example the host's new tunnel link)")
+  .action((o: { server?: string }) =>
     run(async () => {
       const { root, config } = requireProject();
-      const server = normalizeServerUrl(config.serverUrl);
+      let server = normalizeServerUrl(config.serverUrl);
+      if (o.server) {
+        const next = normalizeServerUrl(parseJoinLink(o.server).serverUrl ?? o.server);
+        if (next !== server) {
+          const prof = creds.profile(server);
+          if (prof?.kind !== "local") throw new HiveLinkError("INVALID_INPUT", "--server can only move a host-mode server to a new address.");
+          await verifySameServer(next, prof.serverId);
+          creds.rebind(server, next);
+          writeProjectConfig(root, { ...config, serverUrl: next });
+          out(`Verified the same host server (id ${prof.serverId}); now using ${next}.`);
+          server = next;
+        }
+      }
       const cred = creds.session(server, config.roomId);
       if (!cred || cred.revoked) {
         const id = await newSession(new UserApi(server, creds), config.roomId, config.project, root);
@@ -309,6 +350,119 @@ program
       const { config } = requireProject();
       await new UserApi(config.serverUrl, creds).removeMember(config.roomId, uid);
       out(`Removed member ${uid}.`);
+    }),
+  );
+
+program
+  .command("host")
+  .description("Host mode: run the HiveLink server on this laptop for your team and print a join link")
+  .option("--room <name>", "room/project name (required the first time)")
+  .option("--name <displayName>", "your display name for teammates (default: your OS user name)")
+  .option("--port <n>", "local server port (loopback only)", "4777")
+  .option("--tunnel <kind>", "explicitly open a public HTTPS tunnel: cloudflare | ngrok")
+  .option("--public-url <url>", "a public HTTPS URL that already forwards to this server (your own tunnel or domain)")
+  .option("--ttl <minutes>", "invite lifetime in minutes", "240")
+  .option("--max-uses <n>", "invite uses", "10")
+  .option("--no-repo", "host a room that is not tied to a Git repository")
+  .action((o: { room?: string; name?: string; port: string; tunnel?: string; publicUrl?: string; ttl: string; maxUses: string; repo: boolean }) =>
+    run(async () => {
+      const port = Number(o.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new HiveLinkError("INVALID_INPUT", "--port must be a valid port");
+      if (o.tunnel && o.tunnel !== "cloudflare" && o.tunnel !== "ngrok") throw new HiveLinkError("INVALID_INPUT", "--tunnel must be cloudflare or ngrok");
+      if (o.tunnel && o.publicUrl) throw new HiveLinkError("INVALID_INPUT", "Use either --tunnel or --public-url, not both");
+      const { root, repo } = await repoContext(process.cwd());
+      if (o.repo && !repo) throw new HiveLinkError("INVALID_INPUT", "No Git 'origin' remote found. Run inside a clone with an origin remote, or pass --no-repo.");
+      const localUrl = `http://127.0.0.1:${port}`;
+      const existing = findProjectConfig(root);
+      if (existing && existing.root === root && normalizeServerUrl(existing.config.serverUrl) !== localUrl) {
+        throw new HiveLinkError("CONFLICT", `This clone is already linked to the server at ${existing.config.serverUrl}. Host from a clone that is not joined to another server.`);
+      }
+      const reuse = existing && existing.root === root;
+      if (!reuse && !o.room) throw new HiveLinkError("INVALID_INPUT", "First run: pass --room <name>.");
+
+      const { FileStore, LocalAccountVerifier, buildServer } = await import("@hivelink/server");
+      const dataDir = join(home, "host");
+      const store = new FileStore(dataDir);
+      const accounts = new LocalAccountVerifier(dataDir);
+      const logStream = createWriteStream(join(dataDir, "server.log"), { flags: "a", mode: 0o600 });
+      const app = await buildServer({ identity: accounts, accounts, store, trustProxy: ["127.0.0.1", "::1"], logger: true, logStream });
+      try {
+        await app.listen({ host: "127.0.0.1", port });
+      } catch (e) {
+        await store.close();
+        throw new HiveLinkError("CONFLICT", `Cannot listen on 127.0.0.1:${port} (${e instanceof Error ? e.message : "error"}). Use --port.`);
+      }
+
+      const name = o.name ?? userInfo().username;
+      const prof = creds.profile(localUrl);
+      if (prof?.kind !== "local" || prof.serverId !== accounts.serverId) {
+        const a = accounts.createAccount(name);
+        creds.setProfile(localUrl, { kind: "local", uid: a.uid, displayName: name, accountToken: a.token, serverId: accounts.serverId });
+      }
+      const api = new UserApi(localUrl, creds);
+      let roomId: string;
+      let roomName: string;
+      if (reuse) {
+        const r = await api.room(existing.config.roomId).catch(() => {
+          throw new HiveLinkError("NOT_FOUND", `Room ${existing.config.roomId} is not on this laptop's host server (data in ${dataDir}).`);
+        });
+        roomId = r.roomId;
+        roomName = r.name;
+      } else {
+        const r = await api.createRoom({ requestId: randomUUID(), name: o.room ?? "HiveLink room", ...(o.repo && repo ? { repo } : {}) });
+        roomId = r.roomId;
+        roomName = r.name;
+        writeProjectConfig(root, { format_version: 1, serverUrl: localUrl, roomId, project: roomName });
+      }
+      ensureGitignored(root);
+      ensureGitignored(root, PROJECT_CONFIG_FILE);
+      const cred = creds.session(localUrl, roomId);
+      if (!cred || cred.revoked) await newSession(api, roomId, roomName, root);
+      await ensureDaemon(home, CLI_ENTRY);
+      await waitOnline(localUrl, roomId);
+
+      let publicUrl = o.publicUrl ? normalizeServerUrl(o.publicUrl) : undefined;
+      let tunnel: Tunnel | undefined;
+      if (o.tunnel) {
+        out(`Opening a ${o.tunnel} tunnel (you asked for it with --tunnel)...`);
+        tunnel = await startTunnel(o.tunnel as TunnelKind, port);
+        publicUrl = tunnel.url;
+      }
+      const inv = await api.createInvite(roomId, { ttlMinutes: Number(o.ttl), maxUses: Number(o.maxUses) });
+      out("");
+      out(`Hosting:     ${roomName} (${roomId})`);
+      out(`Repository:  ${repo?.remote ?? "(none)"}`);
+      out(`Server:      ${localUrl} (this laptop only; data in ${dataDir})`);
+      if (publicUrl) {
+        let reachable = false;
+        for (let i = 0; i < 20 && !reachable; i++) {
+          reachable = await fetch(`${publicUrl}/healthz`, { signal: AbortSignal.timeout(5000) }).then((r) => r.ok).catch(() => false);
+          if (!reachable) await new Promise((r) => setTimeout(r, 1500));
+        }
+        out(`Public URL:  ${publicUrl} (${reachable ? "reachable" : "NOT reachable yet; check the tunnel"})`);
+        out("");
+        out("Send your teammates this command (the code expires " + inv.expiresAt + ", up to " + inv.maxUses + " uses):");
+        out(`  hivelink join "${joinLink(publicUrl, inv.code)}" --name <their name>`);
+      } else {
+        out("Public URL:  none. Only this laptop can connect. Re-run with --tunnel cloudflare or --tunnel ngrok to let teammates in.");
+        out(`Join link (this laptop only): ${joinLink(localUrl, inv.code)}`);
+      }
+      out("");
+      out(`Your connection: ${await connectionLine(localUrl, roomId)}`);
+      out("Keep this window open and the laptop awake. Ctrl+C stops the server" + (tunnel ? " and the tunnel" : "") + "; room data stays on this laptop.");
+      await new Promise<void>((resolveStop) => {
+        const stop = () => {
+          tunnel?.stop();
+          void app
+            .close()
+            .then(() => store.close())
+            .then(() => resolveStop());
+        };
+        process.on("SIGINT", stop);
+        process.on("SIGTERM", stop);
+        tunnel?.child.on("exit", () => out("warning: the tunnel stopped; teammates cannot reach you until you restart hivelink host."));
+      });
+      out("Host server stopped.");
     }),
   );
 

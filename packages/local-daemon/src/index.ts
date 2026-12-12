@@ -1,6 +1,6 @@
 export { hivelinkHome, homeFiles, readJson, writeJsonAtomic } from "./files.js";
-export { CredentialStore, bindingKey, normalizeServerUrl, type Profile, type SessionCred, type Credentials } from "./credentials.js";
-export { emulatorGoogleSignIn, fetchServerConfig, freshIdToken } from "./auth.js";
+export { CredentialStore, bindingKey, normalizeServerUrl, type Profile, type LocalProfile, type FirebaseProfile, type SessionCred, type Credentials } from "./credentials.js";
+export { emulatorGoogleSignIn, fetchServerConfig, freshIdToken, createHostAccount, verifySameServer } from "./auth.js";
 export { UserApi } from "./api.js";
 export { detectRepo, ensureGitignored, findProjectConfig, gitTopLevel, writeProjectConfig } from "./project.js";
 export { RoomConnection, type ConnectionState } from "./connection.js";

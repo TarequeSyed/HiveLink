@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { homeFiles, readJson, writeJsonAtomic } from "./files.js";
 
-const ProfileSchema = z.object({
+const FirebaseProfileSchema = z.object({
+  kind: z.literal("firebase"),
   uid: z.string(),
   displayName: z.string(),
   email: z.string().optional(),
@@ -11,7 +12,22 @@ const ProfileSchema = z.object({
   authBase: z.string(),
   apiKey: z.string(),
 });
+/** Host mode (Phase 2b Step 1): an account credential issued by the host's server. */
+const LocalProfileSchema = z.object({
+  kind: z.literal("local"),
+  uid: z.string(),
+  displayName: z.string(),
+  accountToken: z.string(),
+  serverId: z.string(),
+});
+const ProfileSchema = z.preprocess(
+  // Profiles written before host mode have no `kind`; they are Firebase profiles.
+  (v) => (v && typeof v === "object" && !("kind" in v) ? { ...v, kind: "firebase" } : v),
+  z.discriminatedUnion("kind", [FirebaseProfileSchema, LocalProfileSchema]),
+);
 export type Profile = z.infer<typeof ProfileSchema>;
+export type FirebaseProfile = z.infer<typeof FirebaseProfileSchema>;
+export type LocalProfile = z.infer<typeof LocalProfileSchema>;
 
 const SessionCredSchema = z.object({
   serverUrl: z.string(),
@@ -90,5 +106,22 @@ export class CredentialStore {
   }
   removeSession(serverUrl: string, roomId: string) {
     this.update((c) => delete c.sessions[bindingKey(serverUrl, roomId)]);
+  }
+  /** Moves the profile and every room session from one server URL to another (same server, new address). */
+  rebind(oldUrl: string, newUrl: string) {
+    const from = normalizeServerUrl(oldUrl);
+    const to = normalizeServerUrl(newUrl);
+    this.update((c) => {
+      const p = c.profiles[from];
+      if (p) {
+        c.profiles[to] = p;
+        delete c.profiles[from];
+      }
+      for (const [k, s] of Object.entries(c.sessions)) {
+        if (normalizeServerUrl(s.serverUrl) !== from) continue;
+        delete c.sessions[k];
+        c.sessions[bindingKey(to, s.roomId)] = { ...s, serverUrl: to };
+      }
+    });
   }
 }
