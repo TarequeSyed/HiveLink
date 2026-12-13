@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { DecisionStatusSchema, HiveLinkClient, HiveLinkError, LIMITS, MEMORY_LIMITS } from "@hivelink/protocol";
+import { registerPlanningTools } from "./planning-tools.js";
 
 export const MCP_SERVER_NAME = "hivelink";
 export const MCP_SERVER_VERSION = "0.0.0";
@@ -50,7 +51,10 @@ export function createHiveLinkMcpServer(provider: ClientProvider): McpServer {
     putBrief: async (i: Parameters<HiveLinkClient["putBrief"]>[0]) => (await get()).putBrief(i),
     putDecision: async (i: Parameters<HiveLinkClient["putDecision"]>[0]) => (await get()).putDecision(i),
     decisionHistory: async (id: string) => (await get()).decisionHistory(id),
+    planning: async () => (await get()).planning(),
+    planningOp: async (i: Parameters<HiveLinkClient["planningOp"]>[0]) => (await get()).planningOp(i),
   };
+  registerPlanningTools(server, client, guarded, DATA_NOTICE);
 
   server.registerTool(
     "get_room_status",
@@ -87,7 +91,7 @@ export function createHiveLinkMcpServer(provider: ClientProvider): McpServer {
       description:
         "Records a project decision in the team's shared memory (it gets an id like DEC-001 and a version). " +
         "To change an existing decision, pass decision_id and base_version (the version you read); if someone changed it meanwhile you get STALE_REVISION and must re-read with get_decisions. " +
-        "Only publish deliberate, team-relevant decisions the user agreed to share. There is no approval workflow yet: do not call a decision approved.",
+        "Only publish deliberate, team-relevant decisions the user agreed to share. Decisions are not approved by anyone: for choices that need the team's agreement use propose_architecture or propose_contract instead.",
       inputSchema: {
         title: z.string().min(1).max(MEMORY_LIMITS.titleMaxChars),
         summary: z.string().min(1).max(MEMORY_LIMITS.summaryMaxChars).optional().describe("What was decided"),

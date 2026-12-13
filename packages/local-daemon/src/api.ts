@@ -52,6 +52,22 @@ export class UserApi {
     return json;
   }
 
+  /** Raw call that returns the server's status and body (errors included) instead of throwing. */
+  async send(method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; body: unknown }> {
+    const token = await freshIdToken(this.serverUrl, this.creds, this.fetchImpl);
+    try {
+      const res = await this.fetchImpl(`${this.serverUrl}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(15_000),
+      });
+      return { status: res.status, body: await res.json().catch(() => ({ code: "INTERNAL", message: `HTTP ${res.status}` })) };
+    } catch {
+      return { status: 503, body: { code: "OFFLINE", message: `Cannot reach HiveLink server at ${this.serverUrl}` } };
+    }
+  }
+
   async createRoom(input: { requestId: string; name: string; repo?: RepoIdentity }): Promise<RoomSummary> {
     return RoomSummarySchema.parse(await this.call("POST", "/v1/rooms", input));
   }

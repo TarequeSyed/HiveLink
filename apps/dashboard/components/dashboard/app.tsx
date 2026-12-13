@@ -5,21 +5,22 @@ import { Activity as ActivityIcon, AlertTriangle, Brain, ChevronDown, ClipboardL
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { api, ApiError, useLiveChanges, useNow, useResource, type Activity, type MemoryView, type Overview, type RoomRef } from "@/lib/api";
+import { api, ApiError, useLiveChanges, useNow, useResource, type Activity, type MemoryView, type Overview, type Planning, type RoomRef } from "@/lib/api";
 import { cn, relativeTime } from "@/lib/utils";
 import { ActivityTab } from "./activity";
 import { CONNECTION, ConnectionPill, CountUp, HiveMark } from "./bits";
 import { LOCKED, LockedTab } from "./locked";
 import { Empty, MemoryTab } from "./memory";
 import { OverviewView } from "./overview";
+import { ContractsTab, PlanningTab, TasksTab } from "./planning";
 
 const NAV: { id: string; label: string; icon: ReactNode; locked?: string }[] = [
   { id: "overview", label: "Overview", icon: <LayoutDashboard /> },
   { id: "memory", label: "Memory", icon: <Brain /> },
   { id: "activity", label: "Activity", icon: <ActivityIcon /> },
-  { id: "planning", label: "Planning", icon: <Users />, locked: "P4" },
-  { id: "tasks", label: "Tasks", icon: <ClipboardList />, locked: "P4" },
-  { id: "contracts", label: "Contracts", icon: <FileCode2 />, locked: "P4" },
+  { id: "planning", label: "Planning", icon: <Users /> },
+  { id: "tasks", label: "Tasks", icon: <ClipboardList /> },
+  { id: "contracts", label: "Contracts", icon: <FileCode2 /> },
   { id: "integration", label: "Integration", icon: <GitMerge />, locked: "P6" },
 ];
 const TABS = new Set(NAV.map((n) => n.id));
@@ -51,12 +52,15 @@ export function DashboardApp() {
   const overview = useResource(room ? `ov-${room.id}` : null, () => api<Overview>(`/api/rooms/${room!.id}/overview`), 12_000);
   const memory = useResource(room ? `mem-${room.id}` : null, () => api<MemoryView>(`/api/rooms/${room!.id}/memory`), 30_000);
   const activity = useResource(room ? `act-${room.id}` : null, () => api<Activity>(`/api/rooms/${room!.id}/activity?limit=200`), 30_000);
+  const plan = useResource(room ? `plan-${room.id}` : null, () => api<Planning>(`/api/rooms/${room!.id}/planning`), 30_000);
+  const isLeader = overview.data?.room.you.role === "leader";
 
   const live = useLiveChanges((c) => {
     void state.reload();
     if (!room || c.id !== room.id) return;
     if (c.kind === "memory") void memory.reload();
     if (c.kind === "event") void activity.reload();
+    if (c.kind === "planning") void plan.reload();
     if (c.kind === "members" || c.kind === "connection") void overview.reload();
   });
 
@@ -87,6 +91,9 @@ export function DashboardApp() {
                   {tab === "overview" && <OverviewView room={room} overview={overview.data} memory={memory.data} activity={activity.data} onNavigate={go} />}
                   {tab === "memory" && <MemoryTab room={room} view={memory.data} reload={memory.reload} />}
                   {tab === "activity" && <ActivityTab activity={activity.data} overview={overview.data} />}
+                  {tab === "planning" && <PlanningTab room={room} plan={plan.data} reload={plan.reload} isLeader={isLeader} />}
+                  {tab === "tasks" && <TasksTab room={room} plan={plan.data} reload={plan.reload} isLeader={isLeader} />}
+                  {tab === "contracts" && <ContractsTab room={room} plan={plan.data} reload={plan.reload} isLeader={isLeader} />}
                   {LOCKED[tab] && <LockedTab tab={tab} />}
                 </motion.div>
               </AnimatePresence>
@@ -140,7 +147,7 @@ function Sidebar({ tab, go, rooms, room, onRoom, live }: { tab: string; go: (t: 
       <nav className="mt-6 grid gap-0.5" aria-label="Sections">
         {NAV.map((n, i) => (
           <div key={n.id}>
-            {i === 3 && <p className="mb-1.5 mt-4 px-3 text-[10.5px] font-medium uppercase tracking-[0.14em] text-faint">Coming next</p>}
+            {i === 6 && <p className="mb-1.5 mt-4 px-3 text-[10.5px] font-medium uppercase tracking-[0.14em] text-faint">Coming next</p>}
             <button onClick={() => go(n.id)} aria-current={tab === n.id ? "page" : undefined} className={cn("relative flex w-full items-center gap-3 rounded-xl px-3 py-2 text-[13.5px] font-medium transition-colors [&_svg]:size-4", tab === n.id ? "text-ink" : n.locked ? "text-faint hover:text-muted" : "text-muted hover:text-ink")}>
               {tab === n.id && <motion.span layoutId="nav-pill" className="absolute inset-0 rounded-xl border border-honey/30 bg-gradient-to-r from-honey/15 to-transparent" transition={{ type: "spring", stiffness: 380, damping: 32 }} />}
               <span className={cn("relative", tab === n.id && "text-honey")}>{n.icon}</span>

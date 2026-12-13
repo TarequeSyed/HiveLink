@@ -17,8 +17,14 @@ import type {
   PutDecisionRequest,
   PutDecisionResponse,
   RepoIdentity,
+  PlanningOp,
+  PlanningOpResponse,
+  PlanningState,
 } from "@hivelink/protocol";
+import { applyPlanningOp, emptyPlanning, type Actor } from "../planning/rules.js";
 import {
+  planningEvent,
+  planningFingerprint,
   briefEvent,
   briefFingerprint,
   buildDecision,
@@ -519,6 +525,41 @@ export class FirebaseStore implements Store {
       tx.set(reqRef, { fingerprint: fp, revision: decision.revision, decision });
       this.usage.firestoreWrites += 3;
       return { decision, revision: decision.revision, duplicate: false };
+    });
+  }
+
+  // ---- planning ------------------------------------------------------------------
+  // rooms/{id}/planning/state  { json }  the whole plan, as JSON text (specs may hold nested
+  // arrays, which Firestore cannot store natively). Changed only inside inRoomTx.
+
+  async getPlanning(roomId: string): Promise<{ state: PlanningState; revision: number }> {
+    const [snap, revision] = await Promise.all([this.room(roomId).collection("planning").doc("state").get(), this.getRevision(roomId)]);
+    this.usage.firestoreReads++;
+    const json = snap.exists ? (snap.data() as { json?: string }).json : undefined;
+    return { state: json ? (JSON.parse(json) as PlanningState) : emptyPlanning(), revision };
+  }
+
+  async applyPlanning(roomId: string, actor: Actor, req: { requestId: string; op: PlanningOp }, now: Date): Promise<PlanningOpResponse> {
+    const fp = planningFingerprint(req.op);
+    return this.inRoomTx(roomId, async (tx, room, append) => {
+      const ref = this.room(roomId);
+      const reqRef = ref.collection("requests").doc(requestKey(actor.author.memberId, req.requestId));
+      const stateRef = ref.collection("planning").doc("state");
+      const [prior, cur] = await Promise.all([tx.get(reqRef), tx.get(stateRef)]);
+      this.usage.firestoreReads += 2;
+      if (prior.exists) {
+        const p = prior.data() as { fingerprint: string; summary?: string; data?: Record<string, unknown> };
+        if (p.fingerprint !== fp || p.summary === undefined) throw new RequestIdConflictError();
+        return { revision: room.revision, duplicate: true, summary: p.summary, result: p.data ?? {} };
+      }
+      const json = cur.exists ? (cur.data() as { json?: string }).json : undefined;
+      const state = json ? (JSON.parse(json) as PlanningState) : emptyPlanning();
+      const out = applyPlanningOp(state, req.op, actor, now);
+      const ev = append((r) => planningEvent(r, actor.author, now, out.data), { actorUid: actor.author.memberId, action: `planning.${req.op.op}`, details: out.data });
+      tx.set(stateRef, { json: JSON.stringify(out.state), updatedAt: now.toISOString() });
+      tx.set(reqRef, { fingerprint: fp, revision: ev.revision, summary: out.summary, data: out.data });
+      this.usage.firestoreWrites += 2;
+      return { revision: ev.revision, duplicate: false, summary: out.summary, result: out.result };
     });
   }
 

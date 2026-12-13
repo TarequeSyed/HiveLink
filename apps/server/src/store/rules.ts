@@ -154,6 +154,18 @@ export function briefEvent(brief: Brief, revision: number): StoredEvent {
   };
 }
 
+// ---- planning (Phase 4) --------------------------------------------------------
+
+export function planningFingerprint(op: unknown): string {
+  return createHash("sha256").update(JSON.stringify(["planning", op])).digest("hex");
+}
+
+export function planningEvent(revision: number, author: Author, now: Date, data: StoredEvent["data"]): StoredEvent {
+  const d = { ...data };
+  if (typeof d["summary"] === "string" && d["summary"].length > 240) d["summary"] = `${d["summary"].slice(0, 237)}...`;
+  return { revision, type: "planning", at: now.toISOString(), actorUid: author.memberId, actorSessionId: author.sessionId, data: d, feed: "system" };
+}
+
 /** Stale-version check shared by every store. */
 export function checkBase(what: string, current: number, base: number) {
   if (current !== base) throw new StaleVersionError(what, current);

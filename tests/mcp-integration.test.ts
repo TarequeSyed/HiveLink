@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { CredentialStore, Daemon, writeProjectConfig } from "@hivelink/local-daemon";
-import { harness, twoPersonRoom, waitFor, type Harness } from "./helpers.js";
+import { bearer, harness, twoPersonRoom, user, waitFor, type Harness } from "./helpers.js";
 
 const ADAPTER = resolve(import.meta.dirname, "../packages/mcp-server/dist/bin.js");
 let h: Harness;
@@ -72,13 +72,27 @@ describe("MCP clients through local daemons", () => {
     const c = await connect("ada");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "acknowledge_contract",
+      "claim_task",
+      "create_task",
+      "get_approved_contracts",
       "get_decisions",
       "get_project_context",
       "get_room_status",
+      "handoff_task",
+      "list_ready_tasks",
+      "propose_amendment",
+      "propose_architecture",
+      "propose_contract",
       "publish_decision",
       "read_messages",
       "report_agent_status",
+      "report_progress",
+      "reserve_resource",
+      "review_contract",
+      "review_proposal",
       "send_message",
+      "submit_task",
       "update_project_brief",
     ]);
     for (const t of tools) {
@@ -110,6 +124,67 @@ describe("MCP clients through local daemons", () => {
     expect((await call(a, "get_decisions", { decision_id: "DEC-001" })).json["versions"]).toHaveLength(2);
     const st = await call(b, "report_agent_status", { status: "implementing users API" });
     expect(st.isError).toBe(false);
+  });
+
+  it("demo: two agents negotiate a User contract, the leader approves it, and they claim non-overlapping tasks", async () => {
+    const a = await connect("ada"); // frontend agent on Ada's machine
+    const b = await connect("bo"); // backend agent on Bo's machine
+    const leaderOp = (op: Record<string, unknown>, requestId: string) =>
+      h.app.inject({ method: "POST", url: `/v1/rooms/${ids.roomId}/planning/ops`, headers: user("ada", "ADA"), payload: { requestId, op } });
+
+    // Backend proposes the contract; frontend objects to a field; backend amends it.
+    const userV1 = { type: "object", properties: { id: { type: "number" }, name: { type: "string" } }, required: ["id", "name"] };
+    const p = await call(b, "propose_contract", { name: "User", kind: "type", summary: "User returned by the API", spec: userV1, producers: ["api"], consumers: ["web"] });
+    expect(p.json["result"].contract.id).toBe("CON-001");
+    expect((await call(a, "review_contract", { contract_id: "CON-001", version: 1, verdict: "object", comment: "Use string ids; our router keys are strings." })).isError).toBe(false);
+    const userV2 = { ...userV1, properties: { ...userV1.properties, id: { type: "string" } } };
+    const am = await call(b, "propose_amendment", { contract_id: "CON-001", base_version: 1, summary: "string ids, per review", spec: userV2 });
+    expect(am.json["result"].version).toBe(2);
+    expect((await call(a, "acknowledge_contract", { contract_id: "CON-001", version: 2, component: "web" })).isError).toBe(false);
+
+    // Tasks that depend on the contract are not ready until it is approved.
+    await call(b, "create_task", { title: "Users API", component: "api", scope: ["src/api"], required_contracts: ["CON-001@2"] });
+    await call(a, "create_task", { title: "Profile page", component: "web", scope: ["src/web"], required_contracts: ["CON-001@2"] });
+    const before = await call(a, "list_ready_tasks", { include_not_ready: true });
+    expect(before.json["tasks"].map((t: { missing: string[] }) => t.missing[0])).toEqual(["CON-001@2 is not approved (review)", "CON-001@2 is not approved (review)"]);
+
+    // An agent cannot approve, even the leader's own agent.
+    const agentApprove = await h.app.inject({ method: "POST", url: "/v1/planning/ops", headers: bearer(ids.ada.token), payload: { requestId: "req-agent-approve", op: { op: "contract.decide", contractId: "CON-001", version: 2, outcome: "approved", rationale: "x" } } });
+    expect(agentApprove.statusCode).toBe(403);
+    // The human leader approves (this is what the dashboard does).
+    const ok = await leaderOp({ op: "contract.decide", contractId: "CON-001", version: 2, outcome: "approved", rationale: "Agreed by both teams" }, "req-leader-approve");
+    expect(ok.statusCode).toBe(201);
+
+    const approved = await call(a, "get_approved_contracts");
+    expect(approved.json["contracts"][0].approved).toMatchObject({ ref: "CON-001@2", missingAcks: [] });
+    const ready = await call(b, "list_ready_tasks");
+    expect(ready.json["tasks"].map((t: { id: string }) => t.id)).toEqual(["TASK-001", "TASK-002"]);
+
+    // Each claims its own task and reserves its own area; the other's area is refused.
+    expect((await call(b, "claim_task", { task_id: "TASK-001" })).json["result"].task.status).toBe("claimed");
+    expect((await call(a, "claim_task", { task_id: "TASK-002" })).json["result"].task.status).toBe("claimed");
+    const steal = await call(a, "claim_task", { task_id: "TASK-001" });
+    expect(steal.json).toMatchObject({ code: "CONFLICT" });
+    expect((await call(b, "reserve_resource", { resource: "src/api", task_id: "TASK-001" })).isError).toBe(false);
+    expect((await call(a, "reserve_resource", { resource: "src/web", task_id: "TASK-002" })).isError).toBe(false);
+    expect((await call(a, "reserve_resource", { resource: "src/api/users.ts" })).json).toMatchObject({ code: "CONFLICT" });
+
+    // Every step is in the room's audit history.
+    const audit = await h.app.inject({ method: "GET", url: `/v1/rooms/${ids.roomId}/audit?limit=100`, headers: user("ada", "ADA") });
+    const actions = audit.json<{ audit: { action: string }[] }>().audit.map((x) => x.action).filter((x) => x.startsWith("planning."));
+    expect(actions).toEqual([
+      "planning.contract.propose",
+      "planning.contract.review",
+      "planning.contract.amend",
+      "planning.contract.ack",
+      "planning.task.create",
+      "planning.task.create",
+      "planning.contract.decide",
+      "planning.task.claim",
+      "planning.task.claim",
+      "planning.resource.reserve",
+      "planning.resource.reserve",
+    ]);
   });
 
   it("returns a typed, actionable error outside a HiveLink project and when the daemon is down", async () => {

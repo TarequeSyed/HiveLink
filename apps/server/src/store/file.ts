@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync, ftruncateSync } from "node:fs";
 import { join } from "node:path";
-import type { Author, Identity, ListItemsQuery, PostItemRequest, PutBriefRequest, PutDecisionRequest, RepoIdentity } from "@hivelink/protocol";
+import type { Author, Identity, ListItemsQuery, PlanningOp, PostItemRequest, PutBriefRequest, PutDecisionRequest, RepoIdentity } from "@hivelink/protocol";
+import type { Actor } from "../planning/rules.js";
 import { MemoryStore } from "./memory.js";
 import type { EventListener, InviteRecord, PresenceRecord, SessionRecord, Store, UserRef } from "./types.js";
 
@@ -31,7 +32,7 @@ interface JournalEntry {
   ids?: string[];
 }
 
-const MUTATIONS = ["createRoom", "createInvite", "revokeInvite", "redeemInvite", "createSession", "revokeSession", "endMembership", "postItem", "putBrief", "putDecision"] as const;
+const MUTATIONS = ["createRoom", "createInvite", "revokeInvite", "redeemInvite", "createSession", "revokeSession", "endMembership", "postItem", "putBrief", "putDecision", "applyPlanning"] as const;
 type Mutation = (typeof MUTATIONS)[number];
 
 const LOCK_REFRESH_MS = 5_000;
@@ -207,7 +208,15 @@ export class FileStore implements Store {
     }
   }
 
+  /** The recorded `now` makes replay reproduce lease and expiry decisions exactly. */
+  applyPlanning(roomId: string, actor: Actor, req: { requestId: string; op: PlanningOp }, now: Date) {
+    this.record("applyPlanning", [roomId, actor, req, now]);
+    return this.mem.applyPlanning(roomId, actor, req, now);
+  }
   // ---- reads and ephemeral state -----------------------------------------
+  getPlanning(roomId: string) {
+    return this.mem.getPlanning(roomId);
+  }
   getMemory(roomId: string) {
     return this.mem.getMemory(roomId);
   }

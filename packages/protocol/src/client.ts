@@ -1,4 +1,9 @@
 import {
+  PlanningOpResponseSchema,
+  PlanningViewSchema,
+  type PlanningOpRequest,
+  type PlanningOpResponse,
+  type PlanningView,
   DecisionHistorySchema,
   MemoryStateSchema,
   PutBriefResponseSchema,
@@ -100,6 +105,14 @@ export class HiveLinkClient {
 
   async decisionHistory(id: string): Promise<DecisionHistory> {
     return DecisionHistorySchema.parse(await this.request("GET", `/v1/memory/decisions/${encodeURIComponent(id)}`));
+  }
+
+  async planning(): Promise<PlanningView> {
+    return PlanningViewSchema.parse(await this.request("GET", "/v1/planning"));
+  }
+
+  async planningOp(input: PlanningOpRequest): Promise<PlanningOpResponse> {
+    return PlanningOpResponseSchema.parse(await this.request("POST", "/v1/planning/ops", input));
   }
 
   async heartbeat(status?: string): Promise<{ revision: number }> {

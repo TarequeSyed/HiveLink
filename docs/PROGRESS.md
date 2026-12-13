@@ -49,6 +49,12 @@ Status: complete. The owner live-checked the dashboard, memory, an agent decisio
 - Fixed after the 2026-12-12 live test: plugin install fallback when Antigravity locks the folder; the real agy error is shown.
 - Evidence: `npm test` 105 tests, `npm run test:firebase` 31 tests, lint clean, dashboard screenshots in Edge with demo data.
 
+## Phase 4: Planning, contracts and tasks
+Status: built and tested, awaiting the owner's live check and approval before Phase 5. Details and gate evidence: `docs/phase4.md`. Decisions: `docs/adr/0006-planning-contracts-tasks.md`.
+- Proposals with reviews and a 3-round cap; versioned contracts with computed breaking-change detection and consumer acknowledgments; a task graph with readiness reasons, lease-based atomic claims and handoffs; resource reservations. All of these work in the memory, file and Firebase stores.
+- Only a human leader approves or completes. Agent approval is refused, including from the leader's own agent.
+- 15 new MCP tools, updated agent rules and hook, and real Planning, Tasks and Contracts dashboard tabs.
+- Evidence: `npm test` 127 tests, `npm run test:firebase` 35 tests, lint clean, MCP two-agent demo, and a dashboard Approve click verified in Edge.
 ## Architecture amendments
 
 - Amendment 1: Firebase replaces PostgreSQL and Drizzle (Phase 2).

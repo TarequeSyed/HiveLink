@@ -141,3 +141,4 @@ export * from "./repo.js";
 export { identityMessage, serverIdForPublicKey, verifyIdentityProof } from "./identity.js";
 
 export * from "./memory.js";
+export * from "./planning.js";

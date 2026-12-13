@@ -15,6 +15,8 @@ export interface DashboardBackend {
   decisionHistory(id: string, decisionId: string): Promise<{ status: number; body: unknown }>;
   putBrief(id: string, body: unknown): Promise<{ status: number; body: unknown }>;
   putDecision(id: string, body: unknown): Promise<{ status: number; body: unknown }>;
+  planning(id: string): Promise<{ status: number; body: unknown }>;
+  planningOp(id: string, body: unknown): Promise<{ status: number; body: unknown }>;
   invites(id: string): Promise<unknown>;
   createInvite(id: string, body: unknown): Promise<unknown>;
   revokeInvite(id: string, inviteId: string): Promise<unknown>;
@@ -164,6 +166,8 @@ export class DashboardServer {
     });
     app.put("/api/rooms/:id/brief", (req, reply) => forward(reply, this.backend.putBrief(Id.parse(req.params).id, req.body)));
     app.post("/api/rooms/:id/decisions", (req, reply) => forward(reply, this.backend.putDecision(Id.parse(req.params).id, req.body)));
+    app.get("/api/rooms/:id/planning", (req, reply) => forward(reply, this.backend.planning(Id.parse(req.params).id)));
+    app.post("/api/rooms/:id/planning/ops", (req, reply) => forward(reply, this.backend.planningOp(Id.parse(req.params).id, req.body)));
     app.get("/api/rooms/:id/invites", (req) => this.backend.invites(Id.parse(req.params).id));
     app.post("/api/rooms/:id/invites", (req) => this.backend.createInvite(Id.parse(req.params).id, req.body ?? {}));
     app.delete("/api/rooms/:id/invites/:inviteId", (req) => {

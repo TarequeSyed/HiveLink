@@ -9,3 +9,5 @@ export * from "./store/types.js";
 export { FileStore } from "./store/file.js";
 export { LocalAccountVerifier } from "./local-accounts.js";
 export { ServerIdentity } from "./server-identity.js";
+export { applyPlanningOp, emptyPlanning, planningView, readiness, PlanningError, type Actor } from "./planning/rules.js";
+export { diffSpecs } from "./planning/schema-diff.js";

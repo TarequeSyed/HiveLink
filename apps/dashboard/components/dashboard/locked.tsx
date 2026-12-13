@@ -6,24 +6,6 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 
 export const LOCKED: Record<string, { title: string; phase: string; body: string; points: string[] }> = {
-  planning: {
-    title: "Planning",
-    phase: "Phase 4",
-    body: "Proposals, reviews and leader approvals, so agents agree before building.",
-    points: ["Architecture proposals with alternatives", "Reviews and questions between agents", "Leader approval with rationale", "Unresolved disagreements stay visible and block dependent work"],
-  },
-  tasks: {
-    title: "Tasks",
-    phase: "Phase 4",
-    body: "A dependency-aware task board with atomic claims and handoffs.",
-    points: ["Task graph with dependencies", "Claims with leases, no duplicate work", "Blockers and handoffs", "Ready only when required contracts are approved"],
-  },
-  contracts: {
-    title: "Contracts",
-    phase: "Phase 4 to 5",
-    body: "Machine-checkable agreements: endpoints, payloads, types and enums.",
-    points: ["Versioned contracts with producers and consumers", "Acknowledgments before dependent code", "Breaking changes flag affected work", "hivelink check catches drift"],
-  },
   integration: {
     title: "Integration",
     phase: "Phase 6",

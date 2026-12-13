@@ -16,7 +16,11 @@ import type {
   RepoIdentity,
   Role,
   RoomEvent,
+  PlanningOp,
+  PlanningOpResponse,
+  PlanningState,
 } from "@hivelink/protocol";
+import type { Actor } from "../planning/rules.js";
 
 export interface UserRef {
   uid: string;
@@ -153,6 +157,14 @@ export interface Store {
   /** Creates or updates a decision; also appends a "decision" item announcing it. */
   putDecision(roomId: string, author: Author, req: PutDecisionRequest, now: Date): Promise<PutDecisionResponse>;
   decisionHistory(roomId: string, id: string): Promise<Decision[]>;
+
+  /** Planning (Phase 4): proposals, contracts, tasks and reservations for one room. */
+  getPlanning(roomId: string): Promise<{ state: PlanningState; revision: number }>;
+  /**
+   * Applies one planning operation atomically with the room revision and appends a
+   * "planning" event. Idempotent per (member, requestId). Throws PlanningError.
+   */
+  applyPlanning(roomId: string, actor: Actor, req: { requestId: string; op: PlanningOp }, now: Date): Promise<PlanningOpResponse>;
   listItems(roomId: string, query: ListItemsQuery): Promise<ListItemsResponse>;
   listEvents(roomId: string, sinceRevision: number, limit: number): Promise<{ events: StoredEvent[]; revision: number; hasMore: boolean }>;
   getRevision(roomId: string): Promise<number>;

@@ -1,0 +1,15 @@
+# ADR 0006: Planning, contracts and tasks (Phase 4)
+
+1. **One rules function, one endpoint.** Every planning change is an operation (`proposal.*`, `contract.*`, `task.*`, `resource.*`) sent to `POST /v1/planning/ops`. A single pure function, `applyPlanningOp(state, op, actor, now)` in `apps/server/src/planning/rules.ts`, decides every outcome. Each store applies it atomically with the room revision and appends one `planning` event plus an audit record. The three stores cannot drift apart because none of them contains planning logic.
+2. **Storage.**
+   - MemoryStore: the state is kept on the room.
+   - FileStore: the operation is journaled with the actor and the time it was applied, so a replay reproduces lease and expiry decisions exactly.
+   - FirebaseStore: the state is kept as JSON text in `rooms/{id}/planning/state`, read and written inside the room transaction. It is stored as text because JSON Schemas can hold nested arrays, which Firestore cannot store natively.
+   - The whole plan is capped at about 900 KB to stay under Firestore's 1 MiB document limit.
+   - Idempotency is per member and `requestId`, the same as for items.
+3. **Only people approve.** Agent sessions use `/v1/planning/*`. A signed-in person uses `/v1/rooms/:roomId/planning/*`, which is the only path that creates a human actor. Approving or rejecting proposals and contracts, completing tasks, and cancelling tasks all require a human leader. The leader's own agent is refused. The dashboard sends leader actions with the person's sign-in, not the machine's agent session.
+4. **Breaking changes are computed, not declared.** `diffSpecs` compares a new version with the last approved one. It detects removed fields, type changes, new required fields, fields becoming required or optional, enum changes, format changes and HTTP method or path changes. Anything it cannot interpret is reported as breaking. An author can mark a change breaking, but cannot mark one safe. A breaking version cannot be approved until every consumer acknowledges it.
+5. **Readiness is derived.** A task is ready when its dependencies are completed, its required proposals are approved, and every contract version it names is approved and acknowledged by all consumers. It must also not be under a live claim. Planning-only tasks skip the contract checks. Each reason a task is not ready is returned as text. Approving a new version marks tasks on older versions as needing a recheck, and a breaking change blocks claimed work.
+6. **Claims are leases.** A claim lasts 30 minutes by default (at most 240) and is renewed by claiming again. When a lease expires, the task becomes claimable without anyone having to clean up. Concurrent claims are serialized by the room transaction, so only one wins.
+7. **Reservations** are advisory locks on paths or resources. A reservation that overlaps by path prefix and is held by someone else is refused. Reservations expire, and they are released with the task.
+8. **Deliberation is capped.** A proposal is revised at most until round 3, and then it waits for the leader. This keeps two agents from arguing in a loop.

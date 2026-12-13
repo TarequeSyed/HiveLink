@@ -37,6 +37,19 @@ export interface Activity { events: RoomEvent[]; revision: number | null; stale:
 export interface Invite { inviteId: string; createdBy: string; createdAt: string; expiresAt: string; maxUses: number; uses: number; revoked: boolean }
 export interface InviteCreated { inviteId: string; code: string; expiresAt: string; maxUses: number; link: string | null }
 
+// ---- planning (Phase 4) ----
+export type Verdict = "support" | "object" | "question" | "alternative";
+export interface Review { author: Author; verdict: Verdict; comment: string; round: number; at: string }
+export interface DecisionRecord { by: Author; outcome: "approved" | "rejected"; rationale: string; at: string }
+export interface Proposal { id: string; version: number; title: string; body: string; alternatives: string[]; affects: string[]; status: "open" | "escalated" | "approved" | "rejected" | "withdrawn"; round: number; reviews: Review[]; author: Author; decision?: DecisionRecord; createdAt: string; updatedAt: string }
+export interface ContractChange { path: string; change: string; breaking: boolean }
+export interface ContractVersion { version: number; status: "review" | "approved" | "superseded" | "rejected"; summary: string; spec: unknown; producers: string[]; consumers: string[]; changes: ContractChange[]; breaking: boolean; baseVersion: number; author: Author; reviews: Review[]; acks: { component: string; by: Author; at: string }[]; decision?: DecisionRecord; createdAt: string }
+export interface Contract { id: string; name: string; kind: "http" | "type" | "enum" | "other"; versions: ContractVersion[] }
+export type TaskStatus = "proposed" | "ready" | "claimed" | "in_progress" | "blocked" | "submitted" | "validated" | "completed" | "cancelled";
+export interface Task { id: string; version: number; title: string; description: string; component?: string; scope: string[]; deliverables: string[]; acceptance: string[]; dependsOn: string[]; requiredContracts: string[]; requiredProposals: string[]; planningOnly: boolean; status: TaskStatus; claim?: { by: Author; leaseExpiresAt: string; claimedAt: string }; notes: { by: Author; kind: string; text: string; at: string }[]; evidence: string[]; author: Author; createdAt: string; updatedAt: string }
+export interface Reservation { resource: string; by: Author; taskId?: string; expiresAt: string; at: string }
+export interface Planning { revision: number; proposals: Proposal[]; contracts: Contract[]; tasks: Task[]; reservations: Reservation[]; readiness: Record<string, { ready: boolean; missing: string[] }> }
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,

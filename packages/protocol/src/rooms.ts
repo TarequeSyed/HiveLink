@@ -175,6 +175,7 @@ export const EventTypeSchema = z.enum([
   "message",
   "decision",
   "memory.brief",
+  "planning",
 ]);
 export type EventType = z.infer<typeof EventTypeSchema>;
 

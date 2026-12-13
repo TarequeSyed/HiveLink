@@ -14,8 +14,14 @@ import type {
   PutDecisionRequest,
   PutDecisionResponse,
   RepoIdentity,
+  PlanningOp,
+  PlanningOpResponse,
+  PlanningState,
 } from "@hivelink/protocol";
+import { applyPlanningOp, emptyPlanning, type Actor } from "../planning/rules.js";
 import {
+  planningEvent,
+  planningFingerprint,
   briefEvent,
   briefFingerprint,
   buildDecision,
@@ -59,6 +65,8 @@ interface RoomState {
   decisions: Map<string, Decision[]>;
   /** Stored results of memory mutations, for idempotent retries. */
   memoryResults: Map<string, { fingerprint: string; result: { brief?: Brief; decision?: Decision } }>;
+  planning: PlanningState;
+  planningResults: Map<string, { fingerprint: string; summary: string; data: Record<string, unknown> }>;
 }
 
 const clone = <T>(v: T): T => structuredClone(v);
@@ -121,6 +129,8 @@ export class MemoryStore implements Store {
       brief: null,
       decisions: new Map(),
       memoryResults: new Map(),
+      planning: emptyPlanning(),
+      planningResults: new Map(),
     };
     s.members.set(input.owner.uid, {
       roomId: room.roomId,
@@ -389,6 +399,31 @@ export class MemoryStore implements Store {
 
   decisionHistory(roomId: string, id: string) {
     return Promise.resolve((this.state(roomId).decisions.get(id) ?? []).map(clone));
+  }
+
+  getPlanning(roomId: string) {
+    const s = this.state(roomId);
+    return Promise.resolve({ state: clone(s.planning), revision: s.room.revision });
+  }
+
+  applyPlanning(roomId: string, actor: Actor, req: { requestId: string; op: PlanningOp }, now: Date): Promise<PlanningOpResponse> {
+    try {
+      const s = this.state(roomId);
+      const key = requestKey(actor.author.memberId, req.requestId);
+      const fp = planningFingerprint(req.op);
+      const prior = s.planningResults.get(key);
+      if (prior) {
+        if (prior.fingerprint !== fp) throw new RequestIdConflictError();
+        return Promise.resolve({ revision: s.room.revision, duplicate: true, summary: prior.summary, result: clone(prior.data) });
+      }
+      const out = applyPlanningOp(s.planning, req.op, actor, now);
+      this.append(s, (r) => planningEvent(r, actor.author, now, out.data), { actorUid: actor.author.memberId, action: `planning.${req.op.op}`, details: out.data });
+      s.planning = out.state;
+      s.planningResults.set(key, { fingerprint: fp, summary: out.summary, data: out.data });
+      return Promise.resolve({ revision: s.room.revision, duplicate: false, summary: out.summary, result: clone(out.result) });
+    } catch (e) {
+      return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+    }
   }
 
   listEvents(roomId: string, sinceRevision: number, limit: number) {

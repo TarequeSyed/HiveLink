@@ -206,6 +206,7 @@ export class Daemon {
       const cached = this.memCache.get(key);
       if (!cached || ev.revision > cached.memory.revision) void this.refreshMemory(key);
     }
+    if (ev.type === "planning") this.emit(key, "planning");
     if (ev.type.startsWith("member.") || ev.type.startsWith("session.") || ev.type.startsWith("invite.")) {
       this.overviewCache.delete(key);
       this.emit(key, "members");
@@ -361,6 +362,13 @@ export class Daemon {
         if (r.status < 300) void this.refreshMemory(key);
         return r;
       },
+      planning: (id) => this.forward(need(id).cred, "GET", "/v1/planning"),
+      // A person acting in the dashboard uses their own sign-in, so the server records a human actor
+      // (the only kind that may approve). Agent sessions go through /v1/planning/ops instead.
+      planningOp: async (id, body) => {
+        const { cred } = need(id);
+        return userApi(cred).send("POST", `/v1/rooms/${encodeURIComponent(cred.roomId)}/planning/ops`, body).catch(asDashError);
+      },
       invites: async (id) => {
         const { cred } = need(id);
         return { invites: await userApi(cred).listInvites(cred.roomId).catch(asDashError) };
@@ -445,6 +453,15 @@ export class Daemon {
       next = hasMore ? (page[page.length - 1]?.revision ?? cursor) : Math.max(cursor, body.revision ?? cursor);
       items = page.filter(notOwn);
     }
+    // Planning changes by others (proposals, contracts, tasks) since the cursor, as one-line summaries.
+    // Best effort from the recent-event cache; agents get full state from the planning tools.
+    const planning =
+      cursor === undefined
+        ? []
+        : (conn?.events ?? [])
+            .filter((e) => e.type === "planning" && e.revision > cursor && e.revision <= next && e.actorSessionId !== cred.sessionId)
+            .slice(-limit)
+            .map((e) => ({ revision: e.revision, summary: String(e.data["summary"] ?? e.data["op"] ?? "planning change") }));
     this.state.cursors[ckey] = { rev: next, at: Date.now() };
     this.scheduleSave();
     return {
@@ -452,6 +469,7 @@ export class Daemon {
       roomName: conn?.roomName ?? cred.roomName,
       sessionId: cred.sessionId,
       items,
+      planning,
       hasMore,
       revision: Math.max(head, next),
       connection: conn?.state ?? "connecting",
@@ -534,6 +552,8 @@ export class Daemon {
     app.put("/v1/memory/brief", proxy);
     app.post("/v1/memory/decisions", proxy);
     app.get("/v1/memory/decisions/:id", proxy);
+    app.get("/v1/planning", proxy);
+    app.post("/v1/planning/ops", proxy);
 
     // CLI: tell the daemon about a project folder (and, on the host, its public URL).
     app.post("/local/register", (req) => {

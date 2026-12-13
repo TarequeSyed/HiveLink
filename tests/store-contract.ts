@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import type { Identity } from "@hivelink/protocol";
+import { PlanningOpSchema, type Identity } from "@hivelink/protocol";
 import type { SessionRecord, Store, StoredEvent } from "@hivelink/server";
 
 const now = () => new Date();
@@ -211,7 +211,67 @@ export function storeContract(name: string, make: () => Store, reopen?: (s: Stor
       await store.close();
     }, 60_000);
 
+    // ---- planning (Phase 4) ------------------------------------------------
+    const agent = (uid: string, role: "leader" | "member" = "member") => ({ author: ident(uid), role, human: false });
+    const person = (uid: string, role: "leader" | "member" = "leader") => ({ author: { memberId: uid, displayName: uid, sessionId: "human" }, role, human: true });
+    const op = (store: Store, roomId: string, actor: ReturnType<typeof agent>, rid: string, o: Record<string, unknown>) =>
+      store.applyPlanning(roomId, actor, { requestId: `req-plan-${rid}`, op: PlanningOpSchema.parse(o) }, now());
+    const userSpec = { type: "object", properties: { id: { type: "string" }, name: { type: "string" } }, required: ["id", "name"] };
+
+    it("applies planning ops atomically with a planning event and is idempotent per requestId", async () => {
+      const store = make();
+      const roomId = await newRoom(store);
+      const rev0 = await store.getRevision(roomId);
+      const a = await op(store, roomId, agent("ada"), "0001", { op: "contract.propose", name: "User", kind: "type", summary: "User record", spec: userSpec, producers: ["api"], consumers: ["web"] });
+      const b = await op(store, roomId, agent("ada"), "0001", { op: "contract.propose", name: "User", kind: "type", summary: "User record", spec: userSpec, producers: ["api"], consumers: ["web"] });
+      expect([a.duplicate, b.duplicate]).toEqual([false, true]);
+      expect(await store.getRevision(roomId)).toBe(rev0 + 1);
+      await expect(op(store, roomId, agent("ada"), "0001", { op: "proposal.create", title: "x", body: "y" })).rejects.toThrow(/requestId/);
+      const ev = (await store.listEvents(roomId, rev0, 10)).events;
+      expect(ev.map((e) => [e.type, e.data["op"], e.data["id"]])).toEqual([["planning", "contract.propose", "CON-001"]]);
+      expect((await store.getPlanning(roomId)).state.contracts[0]?.versions[0]?.status).toBe("review");
+      await store.close();
+    });
+
+    it("lets exactly one of two concurrent claims win", async () => {
+      const store = make();
+      const roomId = await newRoom(store);
+      await op(store, roomId, agent("ada"), "c001", { op: "task.create", title: "Research", planningOnly: true });
+      const results = await Promise.allSettled([
+        op(store, roomId, agent("ada"), "c002", { op: "task.claim", taskId: "TASK-001" }),
+        op(store, roomId, agent("bo"), "c003", { op: "task.claim", taskId: "TASK-001" }),
+      ]);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      const rejected = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+      expect((rejected.reason as { code?: string }).code).toBe("CONFLICT");
+      const t = (await store.getPlanning(roomId)).state.tasks[0]!;
+      expect(t.status).toBe("claimed");
+      await store.close();
+    }, 60_000);
+
+    it("refuses agent approval and accepts the human leader's", async () => {
+      const store = make();
+      const roomId = await newRoom(store);
+      await op(store, roomId, agent("ada"), "d001", { op: "contract.propose", name: "User", kind: "type", summary: "s", spec: userSpec, producers: ["api"], consumers: [] });
+      await expect(op(store, roomId, agent("ada", "leader"), "d002", { op: "contract.decide", contractId: "CON-001", version: 1, outcome: "approved", rationale: "ok" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(op(store, roomId, person("bo", "member"), "d003", { op: "contract.decide", contractId: "CON-001", version: 1, outcome: "approved", rationale: "ok" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await op(store, roomId, person("ada"), "d004", { op: "contract.decide", contractId: "CON-001", version: 1, outcome: "approved", rationale: "ok" });
+      expect((await store.getPlanning(roomId)).state.contracts[0]?.versions[0]?.status).toBe("approved");
+      await store.close();
+    });
+
     if (reopen) {
+      it("keeps the plan across a restart, including lease decisions made at the recorded time", async () => {
+        const store = make();
+        const roomId = await newRoom(store);
+        await op(store, roomId, agent("ada"), "r001", { op: "task.create", title: "A", planningOnly: true });
+        await op(store, roomId, agent("ada"), "r002", { op: "task.claim", taskId: "TASK-001" });
+        await op(store, roomId, agent("ada"), "r003", { op: "resource.reserve", resource: "src/api", taskId: "TASK-001" });
+        const before = await store.getPlanning(roomId);
+        const again = await reopen(store);
+        expect(await again.getPlanning(roomId)).toEqual(before);
+        await again.close();
+      });
       it("keeps the brief and every decision version across a restart", async () => {
         const store = make();
         const roomId = await newRoom(store);

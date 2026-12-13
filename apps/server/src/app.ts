@@ -15,6 +15,7 @@ import {
   JoinRequestSchema,
   LIMITS,
   ListItemsQuerySchema,
+  PlanningOpRequestSchema,
   PostItemRequestSchema,
   PROTOCOL_VERSION,
   redactSecrets,
@@ -38,6 +39,7 @@ import type { LocalAccountVerifier } from "./local-accounts.js";
 import type { ServerIdentity } from "./server-identity.js";
 import { presenceOf, PRESENCE_STALE_MS } from "./presence.js";
 import { MemoryStore } from "./store/memory.js";
+import { PlanningError, planningView, type Actor } from "./planning/rules.js";
 import { isActive } from "./store/rules.js";
 import { NotFoundError, RequestIdConflictError, StaleVersionError, type SessionRecord, type Store, type StoredEvent } from "./store/types.js";
 
@@ -111,6 +113,14 @@ const SINCE = z.object({
   limit: z.coerce.number().int().min(1).max(LIMITS.pageMax).default(LIMITS.pageDefault),
 });
 
+/** Masks secret-looking strings anywhere in a JSON value (planning ops carry free text and specs). */
+function redactDeep<T>(v: T): T {
+  if (typeof v === "string") return redactSecrets(v) as T;
+  if (Array.isArray(v)) return v.map(redactDeep) as T;
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactDeep(x)])) as T;
+  return v;
+}
+
 function toWire(ev: StoredEvent): StreamEvent {
   return {
     revision: ev.revision,
@@ -165,6 +175,12 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
       return reply.status(409).send({ code: "STALE_REVISION", message: error.message, currentVersion: error.currentVersion } satisfies ErrorBody);
     }
     if (error instanceof NotFoundError) return send(reply, "NOT_FOUND", error.message);
+    if (error instanceof PlanningError) {
+      if (error.code === "STALE_REVISION") {
+        return reply.status(409).send({ code: "STALE_REVISION", message: error.message, ...(error.currentVersion !== undefined ? { currentVersion: error.currentVersion } : {}) } satisfies ErrorBody);
+      }
+      return send(reply, error.code, error.message);
+    }
     if (error.statusCode === 429) return send(reply, "RATE_LIMITED", "Too many requests");
     if (error.statusCode === 413) return send(reply, "INVALID_INPUT", "Request body too large");
     if (error.statusCode && error.statusCode >= 400 && error.statusCode < 500) return send(reply, "INVALID_INPUT", "Malformed request");
@@ -558,6 +574,38 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
     const versions = await store.decisionHistory(s.roomId, id);
     if (!versions.length) return fail("NOT_FOUND", "Decision not found");
     return { id, versions };
+  });
+
+  // ---- planning (Phase 4) ------------------------------------------------------
+  // Agents use their session; people use /v1/rooms/:roomId/planning with their sign-in.
+  // Only the second path can produce a human actor, so agents can never approve.
+  async function planningRead(roomId: string) {
+    const { state, revision } = await store.getPlanning(roomId);
+    return { ...planningView(state, now()), revision };
+  }
+  async function planningWrite(roomId: string, actor: Actor, body: unknown, reply: FastifyReply) {
+    const req = PlanningOpRequestSchema.parse(body);
+    const r = await store.applyPlanning(roomId, actor, { requestId: req.requestId, op: redactDeep(req.op) }, now());
+    return reply.status(r.duplicate ? 200 : 201).send(r);
+  }
+
+  app.get("/v1/planning", async (req) => planningRead(sessionOf(req).roomId));
+  app.post("/v1/planning/ops", async (req, reply) => {
+    const s = sessionOf(req);
+    const m = await memberOrHide(s.roomId, s.memberUid);
+    return planningWrite(s.roomId, { author: identityOf(s), role: m.role, human: false }, req.body, reply);
+  });
+  app.get("/v1/rooms/:roomId/planning", async (req) => {
+    const user = userOf(req);
+    const { roomId } = RoomParams.parse(req.params);
+    await memberOrHide(roomId, user.uid);
+    return planningRead(roomId);
+  });
+  app.post("/v1/rooms/:roomId/planning/ops", async (req, reply) => {
+    const user = userOf(req);
+    const { roomId } = RoomParams.parse(req.params);
+    const m = await memberOrHide(roomId, user.uid);
+    return planningWrite(roomId, { author: { memberId: user.uid, displayName: m.displayName, sessionId: "human" }, role: m.role, human: true }, req.body, reply);
   });
 
   app.get("/v1/items", async (req) => {
