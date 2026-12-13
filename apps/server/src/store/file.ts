@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync, ftruncateSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync, ftruncateSync } from "node:fs";
 import { join } from "node:path";
 import type { Author, Identity, ListItemsQuery, PostItemRequest, PutBriefRequest, PutDecisionRequest, RepoIdentity } from "@hivelink/protocol";
 import { MemoryStore } from "./memory.js";
@@ -34,6 +34,9 @@ interface JournalEntry {
 const MUTATIONS = ["createRoom", "createInvite", "revokeInvite", "redeemInvite", "createSession", "revokeSession", "endMembership", "postItem", "putBrief", "putDecision"] as const;
 type Mutation = (typeof MUTATIONS)[number];
 
+const LOCK_REFRESH_MS = 5_000;
+const LOCK_STALE_MS = 20_000;
+
 function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -64,18 +67,32 @@ export class FileStore implements Store {
   /** Number of journal entries replayed at startup. */
   readonly replayed: number;
   private closed = false;
+  private lockTimer: NodeJS.Timeout | undefined;
 
   constructor(dir: string) {
     this.dir = dir;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.lockPath = join(dir, "server.lock");
+    // A live server refreshes the lock file every few seconds. A lock is only honoured if its
+    // process exists AND it was refreshed recently: after a crash or sleep the pid may be reused
+    // by an unrelated program (seen live: Windows gave it to Microsoft Edge).
     if (existsSync(this.lockPath)) {
       const pid = Number(readFileSync(this.lockPath, "utf8"));
-      if (Number.isInteger(pid) && pid !== process.pid && pidAlive(pid)) {
+      const fresh = Date.now() - statSync(this.lockPath).mtimeMs < LOCK_STALE_MS;
+      if (Number.isInteger(pid) && pid !== process.pid && fresh && pidAlive(pid)) {
         throw new Error(`Another HiveLink server (pid ${pid}) is using ${dir}. Stop it first.`);
       }
     }
     writeFileSync(this.lockPath, String(process.pid), { mode: 0o600 });
+    this.lockTimer = setInterval(() => {
+      try {
+        const now = new Date();
+        utimesSync(this.lockPath, now, now);
+      } catch {
+        /* lock removed; nothing to refresh */
+      }
+    }, LOCK_REFRESH_MS);
+    this.lockTimer.unref();
 
     this.mem = new MemoryStore({
       newId: () => this.replayIds.shift() ?? this.pendingId ?? randomUUID(),
@@ -249,6 +266,7 @@ export class FileStore implements Store {
   async close() {
     if (this.closed) return;
     this.closed = true;
+    clearInterval(this.lockTimer);
     closeSync(this.fd);
     try {
       if (readFileSync(this.lockPath, "utf8") === String(process.pid)) rmSync(this.lockPath);

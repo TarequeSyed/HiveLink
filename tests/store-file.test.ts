@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -59,10 +59,17 @@ describe("FileStore durability", () => {
 
   it("refuses to open a data directory that a live server is using", async () => {
     const dir = newDir();
-    writeFileSync(join(dir, "server.lock"), String(process.ppid));
+    writeFileSync(join(dir, "server.lock"), String(process.ppid)); // live process, freshly written lock
     expect(() => new FileStore(dir)).toThrow(/Another HiveLink server/);
     writeFileSync(join(dir, "server.lock"), "999999"); // a dead process: stale lock is taken over
     const s = new FileStore(dir);
     await s.close();
+    // Regression (seen live): the old server is gone but its pid now belongs to an unrelated,
+    // running program. An old lock (not refreshed for a while) must not block the new server.
+    writeFileSync(join(dir, "server.lock"), String(process.ppid));
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(join(dir, "server.lock"), old, old);
+    const s2 = new FileStore(dir);
+    await s2.close();
   });
 });
