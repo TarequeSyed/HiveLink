@@ -7,7 +7,8 @@ dist/
 .hivelink/
 *.token
 hivelink.tokens.json
-coverage/# Firebase emulator logs
+coverage/
+# Firebase emulator logs
 firebase-debug.log
 firestore-debug.log
 database-debug.log
@@ -17,3 +18,4 @@ ui-debug.log
 apps/dashboard/.next/
 apps/dashboard/out/
 apps/dashboard/next-env.d.ts
+release/

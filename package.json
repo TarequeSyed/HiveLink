@@ -1,6 +1,7 @@
 {
   "name": "hivelink-monorepo",
   "private": true,
+  "license": "Apache-2.0",
   "version": "0.0.0",
   "description": "HiveLink: Many agents. One shared mind.",
   "type": "module",
@@ -19,6 +20,7 @@
     "lint": "eslint .",
     "test": "tsc -b && vitest run",
     "clean": "tsc -b --clean",
+    "pack:release": "npm run build && node scripts/pack.mjs",
     "emulators": "firebase emulators:start --only auth,firestore,database --project demo-hivelink",
     "server:dev": "node scripts/server-dev.mjs",
     "test:firebase": "tsc -b && firebase emulators:exec --only auth,firestore,database --project demo-hivelink \"vitest run --config vitest.firebase.config.ts\""

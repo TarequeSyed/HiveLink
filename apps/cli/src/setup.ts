@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeJsonAtomic } from "@hivelink/local-daemon";
 
@@ -68,8 +68,16 @@ function adapterBinPath(): string {
   return fileURLToPath(import.meta.resolve("@hivelink/mcp-server/bin"));
 }
 
-export function pluginDir(): string {
-  // apps/cli/dist -> repository root. Packaging (Phase 7) will ship the plugin with the CLI.
+/** Finds the Antigravity plugin by walking up: the repository layout and the npm package both have integrations/ at the top. */
+export function pluginDir(start = dirname(fileURLToPath(import.meta.url))): string {
+  let dir = start;
+  for (let i = 0; i < 8; i++) {
+    const c = join(dir, "integrations", "antigravity", "plugin");
+    if (existsSync(join(c, "plugin.json"))) return c;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
   return fileURLToPath(new URL("../../../integrations/antigravity/plugin", import.meta.url));
 }
 

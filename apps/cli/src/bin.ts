@@ -124,7 +124,7 @@ async function waitOnline(serverUrl: string, roomId: string, ms = 8000) {
 }
 
 const program = new Command();
-program.name("hivelink").description("HiveLink: Many agents. One shared mind.").version("0.0.0");
+program.name("hivelink").description("HiveLink: Many agents. One shared mind.").version("0.1.0");
 
 program
   .command("login")

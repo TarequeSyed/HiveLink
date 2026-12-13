@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { openSync } from "node:fs";
+import { mkdirSync, openSync } from "node:fs";
 import { HiveLinkClient, HiveLinkError, type ErrorCode } from "@hivelink/protocol";
 import { DaemonInfoSchema, WORKSPACE_HEADER, type BindingStatus, type DaemonInfo } from "./daemon.js";
 import { homeFiles, readJson } from "./files.js";
@@ -44,6 +44,8 @@ export async function ensureDaemon(home: string, cliEntry: string): Promise<Daem
     await localCall(running, "POST", "/local/reload").catch(() => undefined);
     return running;
   }
+  // First run on a new computer: ~/.hivelink does not exist yet (found by testing the npm package).
+  mkdirSync(home, { recursive: true, mode: 0o700 });
   const out = openSync(homeFiles(home).log, "a");
   const child = spawn(process.execPath, [cliEntry, "daemon", "run"], {
     detached: true,
