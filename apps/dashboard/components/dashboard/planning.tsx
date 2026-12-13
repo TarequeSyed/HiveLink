@@ -18,6 +18,20 @@ export interface PlanProps {
   plan: Planning | undefined;
   reload: () => Promise<void>;
   isLeader: boolean;
+  error?: ApiError | undefined;
+}
+
+/** Loading placeholder, or the reason loading failed (never an endless skeleton). */
+function PlanLoading({ error }: { error?: ApiError | undefined }) {
+  if (!error) return <PlanSkeleton />;
+  const old = error.status === 404;
+  return (
+    <Empty
+      icon={<AlertTriangle />}
+      title={old ? "The HiveLink background service on this computer is out of date" : "Couldn't load the plan"}
+      body={old ? "It was started before this update. Restart it: hivelink daemon stop, then hivelink daemon start, then run hivelink dashboard again." : error.message}
+    />
+  );
 }
 
 // ---- shared ------------------------------------------------------------------
@@ -151,11 +165,11 @@ const list = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
 
 const PROPOSAL_TONE: Record<Proposal["status"], "honey" | "violet" | "danger" | "muted" | "ghost"> = { open: "violet", escalated: "honey", approved: "honey", rejected: "danger", withdrawn: "ghost" };
 
-export function PlanningTab({ room, plan, reload, isLeader }: PlanProps) {
+export function PlanningTab({ room, plan, reload, isLeader, error }: PlanProps) {
   const now = useNow();
   const op = usePlanOp(room, reload);
   const [creating, setCreating] = useState(false);
-  if (!plan) return <PlanSkeleton />;
+  if (!plan) return <PlanLoading error={error} />;
   const pending = plan.proposals.filter((p) => p.status === "open" || p.status === "escalated").sort((a, b) => (a.status === "escalated" ? -1 : 0) - (b.status === "escalated" ? -1 : 0));
   const decided = plan.proposals.filter((p) => !pending.includes(p)).reverse();
   return (
@@ -261,11 +275,11 @@ const COLUMNS: { id: string; label: string; icon: ReactNode; match: (t: Task) =>
   { id: "done", label: "Done", icon: <Check />, match: (t) => t.status === "completed" || t.status === "cancelled" },
 ];
 
-export function TasksTab({ room, plan, reload, isLeader }: PlanProps) {
+export function TasksTab({ room, plan, reload, isLeader, error }: PlanProps) {
   const now = useNow();
   const op = usePlanOp(room, reload);
   const [creating, setCreating] = useState(false);
-  if (!plan) return <PlanSkeleton />;
+  if (!plan) return <PlanLoading error={error} />;
   const statusOf = new Map(plan.tasks.map((t) => [t.id, t.status]));
   return (
     <div className="grid gap-5">
@@ -411,9 +425,9 @@ function TaskForm({ onClose, op, plan }: { onClose: () => void; op: ReturnType<t
 
 // ---- Contracts ---------------------------------------------------------------------
 
-export function ContractsTab({ room, plan, reload, isLeader }: PlanProps) {
+export function ContractsTab({ room, plan, reload, isLeader, error }: PlanProps) {
   const [sel, setSel] = useState<string | null>(null);
-  if (!plan) return <PlanSkeleton />;
+  if (!plan) return <PlanLoading error={error} />;
   if (plan.contracts.length === 0) {
     return <Empty icon={<FileCode2 />} title="No contracts yet" body="When agents need a shared interface (an endpoint, a type, an enum) they call propose_contract. Consumers acknowledge it, you approve it, and only then can dependent tasks start." />;
   }

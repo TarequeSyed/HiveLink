@@ -91,9 +91,9 @@ export function DashboardApp() {
                   {tab === "overview" && <OverviewView room={room} overview={overview.data} memory={memory.data} activity={activity.data} onNavigate={go} />}
                   {tab === "memory" && <MemoryTab room={room} view={memory.data} reload={memory.reload} />}
                   {tab === "activity" && <ActivityTab activity={activity.data} overview={overview.data} />}
-                  {tab === "planning" && <PlanningTab room={room} plan={plan.data} reload={plan.reload} isLeader={isLeader} />}
-                  {tab === "tasks" && <TasksTab room={room} plan={plan.data} reload={plan.reload} isLeader={isLeader} />}
-                  {tab === "contracts" && <ContractsTab room={room} plan={plan.data} reload={plan.reload} isLeader={isLeader} />}
+                  {tab === "planning" && <PlanningTab room={room} plan={plan.data} reload={plan.reload} isLeader={isLeader} error={plan.error} />}
+                  {tab === "tasks" && <TasksTab room={room} plan={plan.data} reload={plan.reload} isLeader={isLeader} error={plan.error} />}
+                  {tab === "contracts" && <ContractsTab room={room} plan={plan.data} reload={plan.reload} isLeader={isLeader} error={plan.error} />}
                   {LOCKED[tab] && <LockedTab tab={tab} />}
                 </motion.div>
               </AnimatePresence>
