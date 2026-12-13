@@ -489,6 +489,13 @@ program
       }
       const reuse = existing && existing.root === root;
       if (!reuse && !o.room) throw new HiveLinkError("INVALID_INPUT", "First run: pass --room <name>.");
+      // Never ignore --room silently: this folder already belongs to a room (seen live: a new name was dropped).
+      if (reuse && o.room && o.room !== existing.config.project) {
+        throw new HiveLinkError(
+          "CONFLICT",
+          `This folder already hosts the room "${existing.config.project}". To keep hosting it, run hivelink host without --room. To start a new room "${o.room}", run hivelink host in another project folder (or delete ${PROJECT_CONFIG_FILE} here; the old room's data stays on this laptop).`,
+        );
+      }
 
       const { FileStore, LocalAccountVerifier, FirebaseIdentityVerifier, ServerIdentity, buildServer } = await import("@hivelink/server");
       const dataDir = join(home, "host");
