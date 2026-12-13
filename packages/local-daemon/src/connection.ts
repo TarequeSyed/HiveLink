@@ -15,6 +15,9 @@ export interface ConnectionOptions {
   onRevoked?: () => void;
   onEvent?: (ev: StreamEvent) => void;
   onRevision?: (revision: number) => void;
+  /** Called whenever `state` changes (online, reconnecting, revoked, stopped). */
+  onStateChange?: (state: ConnectionState) => void;
+  maxCachedEvents?: number;
   log?: (msg: string) => void;
 }
 
@@ -29,6 +32,8 @@ export class RoomConnection {
   /** Items with revision > cacheFloor are complete in `items`. */
   cacheFloor = 0;
   readonly items: Item[] = [];
+  /** Recent room events (all kinds), oldest first, for the activity feed. */
+  readonly events: StreamEvent[] = [];
   roomName: string;
   lastError: string | undefined;
   lastConnectedAt: string | undefined;
@@ -40,17 +45,23 @@ export class RoomConnection {
   private retry: NodeJS.Timeout | undefined;
   private attempt = 0;
   private stopped = false;
-  private readonly opts: Required<Omit<ConnectionOptions, "initialRevision" | "onRevoked" | "onEvent" | "onRevision" | "log">> &
+  private readonly opts: Required<Omit<ConnectionOptions, "initialRevision" | "onRevoked" | "onEvent" | "onRevision" | "onStateChange" | "log">> &
     ConnectionOptions;
 
   constructor(
     readonly cred: SessionCred,
     opts: ConnectionOptions = {},
   ) {
-    this.opts = { heartbeatMs: 20_000, initialBacklog: 200, maxCachedItems: 500, fetchImpl: fetch, ...opts };
+    this.opts = { heartbeatMs: 20_000, initialBacklog: 200, maxCachedItems: 500, maxCachedEvents: 300, fetchImpl: fetch, ...opts };
     this.roomName = cred.roomName;
     this.revision = opts.initialRevision;
     if (this.revision !== undefined) this.cacheFloor = this.revision;
+  }
+
+  private setState(s: ConnectionState) {
+    if (this.state === s) return;
+    this.state = s;
+    this.opts.onStateChange?.(s);
   }
 
   get sessionId() {
@@ -68,7 +79,7 @@ export class RoomConnection {
 
   stop() {
     this.stopped = true;
-    this.state = "stopped";
+    this.setState("stopped");
     clearInterval(this.heartbeat);
     clearTimeout(this.retry);
     this.ws?.close(1000, "daemon stopping");
@@ -87,7 +98,7 @@ export class RoomConnection {
 
   private revoked(reason: string) {
     this.log(`session revoked: ${reason}`);
-    this.state = "revoked";
+    this.setState("revoked");
     this.lastError = "Session revoked. Run: hivelink reconnect";
     this.stopped = true;
     clearInterval(this.heartbeat);
@@ -96,7 +107,7 @@ export class RoomConnection {
 
   private async connect() {
     if (this.stopped) return;
-    this.state = this.connects === 0 ? "connecting" : "reconnecting";
+    this.setState(this.connects === 0 ? "connecting" : "reconnecting");
     const base = this.cred.serverUrl.replace(/\/+$/, "");
     if (this.revision === undefined) {
       // First connect ever: start a bounded distance behind the head instead of replaying all history.
@@ -150,7 +161,7 @@ export class RoomConnection {
       return;
     }
     if (msg.type === "ready") {
-      this.state = "online";
+      this.setState("online");
       this.lastError = undefined;
       return;
     }
@@ -164,6 +175,8 @@ export class RoomConnection {
     const ev = parsed.data;
     if (this.revision !== undefined && ev.revision <= this.revision) return; // duplicate after resume
     this.revision = ev.revision;
+    this.events.push(ev);
+    if (this.events.length > this.opts.maxCachedEvents) this.events.splice(0, this.events.length - this.opts.maxCachedEvents);
     if (ev.item) {
       this.items.push(ev.item);
       if (this.items.length > this.opts.maxCachedItems) {
@@ -179,7 +192,7 @@ export class RoomConnection {
   private scheduleRetry(reason: string) {
     if (this.stopped) return;
     this.lastError = reason;
-    this.state = "reconnecting";
+    this.setState("reconnecting");
     const delay = Math.min(30_000, 1000 * 2 ** this.attempt) * (0.75 + Math.random() * 0.5);
     this.attempt = Math.min(this.attempt + 1, 6);
     this.log(`reconnecting in ${Math.round(delay)} ms (${reason})`);

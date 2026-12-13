@@ -161,7 +161,73 @@ export function storeContract(name: string, make: () => Store, reopen?: (s: Stor
       await store.close();
     });
 
+    it("versions the project brief and rejects an edit based on an old version", async () => {
+      const store = make();
+      const roomId = await newRoom(store);
+      const a = await store.putBrief(roomId, ident("ada"), { requestId: "req-brief-0001", baseVersion: 0, text: "Marking app for teachers" }, now());
+      expect(a.brief.version).toBe(1);
+      const b = await store.putBrief(roomId, ident("bo"), { requestId: "req-brief-0002", baseVersion: 1, text: "Marking app for teachers and students" }, now());
+      expect(b.brief).toMatchObject({ version: 2, updatedBy: { memberId: "bo" } });
+      // Ada still has version 1 open: her save must not overwrite Bo's.
+      await expect(store.putBrief(roomId, ident("ada"), { requestId: "req-brief-0003", baseVersion: 1, text: "stale edit" }, now())).rejects.toMatchObject({ name: "StaleVersionError", currentVersion: 2 });
+      const retry = await store.putBrief(roomId, ident("bo"), { requestId: "req-brief-0002", baseVersion: 1, text: "Marking app for teachers and students" }, now());
+      expect(retry.duplicate).toBe(true);
+      expect((await store.getMemory(roomId)).brief?.text).toBe("Marking app for teachers and students");
+      await store.close();
+    });
+
+    it("creates numbered decisions, versions updates, keeps history, and announces each version", async () => {
+      const store = make();
+      const roomId = await newRoom(store);
+      const d1 = await store.putDecision(roomId, ident("ada"), { requestId: "req-dec-00001", title: "IDs are strings", summary: "userId is a string", affects: ["api", "db"] }, now());
+      const d2 = await store.putDecision(roomId, ident("bo"), { requestId: "req-dec-00002", title: "camelCase", summary: "shared fields use camelCase" }, now());
+      expect([d1.decision.id, d2.decision.id]).toEqual(["DEC-001", "DEC-002"]);
+      expect(d1.decision).toMatchObject({ version: 1, status: "active", affects: ["api", "db"] });
+      const up = await store.putDecision(roomId, ident("bo"), { requestId: "req-dec-00003", id: "DEC-001", baseVersion: 1, title: "IDs are strings", summary: "userId is a UUID string", rationale: "stable across services" }, now());
+      expect(up.decision).toMatchObject({ id: "DEC-001", version: 2, affects: ["api", "db"], rationale: "stable across services", createdAt: d1.decision.createdAt });
+      await expect(store.putDecision(roomId, ident("ada"), { requestId: "req-dec-00004", id: "DEC-001", baseVersion: 1, title: "x", summary: "stale" }, now())).rejects.toMatchObject({ name: "StaleVersionError", currentVersion: 2 });
+      await expect(store.putDecision(roomId, ident("ada"), { requestId: "req-dec-00005", id: "DEC-099", baseVersion: 1, title: "x", summary: "y" }, now())).rejects.toThrow(/not found/);
+      const mem = await store.getMemory(roomId);
+      expect(mem.decisions.map((d) => `${d.id}@${d.version}`)).toEqual(["DEC-001@2", "DEC-002@1"]);
+      expect((await store.decisionHistory(roomId, "DEC-001")).map((d) => d.summary)).toEqual(["userId is a string", "userId is a UUID string"]);
+      const items = await store.listItems(roomId, { sinceRevision: 0, limit: 10, kind: "decision" });
+      expect(items.items.map((i) => `${i.decisionId}@${i.decisionVersion}`)).toEqual(["DEC-001@1", "DEC-002@1", "DEC-001@2"]);
+      expect((await store.putDecision(roomId, ident("ada"), { requestId: "req-dec-00001", title: "IDs are strings", summary: "userId is a string", affects: ["api", "db"] }, now())).duplicate).toBe(true);
+      expect((await store.getMemory(roomId)).decisions).toHaveLength(2);
+      await store.close();
+    });
+
+    it("lets exactly one of two concurrent edits of the same version win", async () => {
+      const store = make();
+      const roomId = await newRoom(store);
+      await store.putDecision(roomId, ident("ada"), { requestId: "req-race-0001", title: "T", summary: "v1" }, now());
+      const results = await Promise.allSettled([
+        store.putDecision(roomId, ident("ada"), { requestId: "req-race-0002", id: "DEC-001", baseVersion: 1, title: "T", summary: "ada's edit" }, now()),
+        store.putDecision(roomId, ident("bo"), { requestId: "req-race-0003", id: "DEC-001", baseVersion: 1, title: "T", summary: "bo's edit" }, now()),
+      ]);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(results.filter((r) => r.status === "rejected" && (r.reason as Error).name === "StaleVersionError")).toHaveLength(1);
+      expect((await store.decisionHistory(roomId, "DEC-001")).map((d) => d.version)).toEqual([1, 2]);
+      await store.close();
+    }, 60_000);
+
     if (reopen) {
+      it("keeps the brief and every decision version across a restart", async () => {
+        const store = make();
+        const roomId = await newRoom(store);
+        await store.putBrief(roomId, ident("ada"), { requestId: "req-pm-000001", baseVersion: 0, text: "Brief" }, now());
+        await store.putDecision(roomId, ident("ada"), { requestId: "req-pm-000002", title: "A", summary: "a1" }, now());
+        await store.putDecision(roomId, ident("ada"), { requestId: "req-pm-000003", id: "DEC-001", baseVersion: 1, title: "A", summary: "a2" }, now());
+        await store.putDecision(roomId, ident("ada"), { requestId: "req-pm-000004", title: "B", summary: "b1" }, now());
+        const before = await store.getMemory(roomId);
+        const again = await reopen(store);
+        expect(await again.getMemory(roomId)).toEqual(before);
+        expect((await again.decisionHistory(roomId, "DEC-001")).map((d) => d.summary)).toEqual(["a1", "a2"]);
+        const next = await again.putDecision(roomId, ident("ada"), { requestId: "req-pm-000005", title: "C", summary: "c1" }, now());
+        expect(next.decision.id).toBe("DEC-003");
+        await again.close();
+      });
+
       it("persists state across a store restart", async () => {
         const store = make();
         const roomId = await newRoom(store);

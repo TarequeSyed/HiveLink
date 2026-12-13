@@ -1,4 +1,12 @@
 import type {
+  Author,
+  Brief,
+  Decision,
+  MemoryState,
+  PutBriefRequest,
+  PutBriefResponse,
+  PutDecisionRequest,
+  PutDecisionResponse,
   Identity,
   Item,
   ListItemsQuery,
@@ -64,6 +72,9 @@ export interface SessionRecord {
 export interface StoredEvent extends RoomEvent {
   feed: "item" | "system";
   item?: Item;
+  /** Memory events carry the new state, so stores can rebuild memory from the log. */
+  decision?: Decision;
+  brief?: Brief;
 }
 
 export interface AuditRecord {
@@ -135,6 +146,13 @@ export interface Store {
   ): Promise<{ revokedSessionIds: string[] }>;
 
   postItem(roomId: string, author: Identity, req: PostItemRequest, now: Date): Promise<PostItemResponse>;
+
+  /** Shared memory. Mutations check baseVersion and throw StaleVersionError on a mismatch. */
+  getMemory(roomId: string): Promise<MemoryState>;
+  putBrief(roomId: string, author: Author, req: PutBriefRequest, now: Date): Promise<PutBriefResponse>;
+  /** Creates or updates a decision; also appends a "decision" item announcing it. */
+  putDecision(roomId: string, author: Author, req: PutDecisionRequest, now: Date): Promise<PutDecisionResponse>;
+  decisionHistory(roomId: string, id: string): Promise<Decision[]>;
   listItems(roomId: string, query: ListItemsQuery): Promise<ListItemsResponse>;
   listEvents(roomId: string, sinceRevision: number, limit: number): Promise<{ events: StoredEvent[]; revision: number; hasMore: boolean }>;
   getRevision(roomId: string): Promise<number>;
@@ -151,6 +169,17 @@ export class RequestIdConflictError extends Error {
   constructor() {
     super("requestId was already used with a different payload");
     this.name = "RequestIdConflictError";
+  }
+}
+
+/** Someone else changed this since you read it. Carries the current version so the caller can reload. */
+export class StaleVersionError extends Error {
+  constructor(
+    readonly what: string,
+    readonly currentVersion: number,
+  ) {
+    super(`${what} changed since you read it (now version ${currentVersion}). Reload and apply your change again.`);
+    this.name = "StaleVersionError";
   }
 }
 

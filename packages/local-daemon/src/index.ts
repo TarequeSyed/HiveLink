@@ -10,3 +10,6 @@ export { loadPublicFirebase, findConfigFile, googleProfileKey, PROD_IDENTITY, ty
 export { browserGoogleLogin, emulatorGoogleLogin, refreshWith } from "./google-login.js";
 export { Registry } from "./registry.js";
 export { renderLoginPage, FIREBASE_JS_VERSION } from "./login-page.js";
+export { DashboardServer, findDashboardDir, type DashboardBackend } from "./dashboard-server.js";
+export { renderSnapshot, writeSnapshot, SNAPSHOT_HEADER, type CachedMemory } from "./memory-cache.js";
+export { registerWorkspace, syncWorkspace, openDashboard } from "./client.js";

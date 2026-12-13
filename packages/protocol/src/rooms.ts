@@ -174,6 +174,7 @@ export const EventTypeSchema = z.enum([
   "session.revoked",
   "message",
   "decision",
+  "memory.brief",
 ]);
 export type EventType = z.infer<typeof EventTypeSchema>;
 

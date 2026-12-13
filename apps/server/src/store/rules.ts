@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import type { Identity, Item, PostItemRequest, RepoIdentity } from "@hivelink/protocol";
-import type { InviteRecord, MemberRecord, RepoCheck, RedeemResult, StoredEvent } from "./types.js";
+import type { Author, Brief, Decision, Identity, Item, PostItemRequest, PutBriefRequest, PutDecisionRequest, RepoIdentity } from "@hivelink/protocol";
+import { StaleVersionError, type InviteRecord, type MemberRecord, type RepoCheck, type RedeemResult, type StoredEvent } from "./types.js";
 
 /** Domain rules shared by every Store implementation, so they cannot drift apart. */
 
@@ -80,4 +80,81 @@ export function isActive(member: MemberRecord | undefined): member is MemberReco
 
 export function padRevision(revision: number): string {
   return String(revision).padStart(12, "0");
+}
+
+// ---- shared memory (Phase 3) ---------------------------------------------------
+
+export function briefFingerprint(req: PutBriefRequest): string {
+  return createHash("sha256").update(JSON.stringify(["brief", req.baseVersion, req.text])).digest("hex");
+}
+
+export function decisionFingerprint(req: PutDecisionRequest): string {
+  return createHash("sha256")
+    .update(JSON.stringify(["decision", req.id ?? null, req.baseVersion ?? null, req.title, req.summary, req.rationale ?? null, req.affects ?? null, req.status ?? null]))
+    .digest("hex");
+}
+
+export const decisionIdFor = (n: number) => `DEC-${String(n).padStart(3, "0")}`;
+
+/** Builds the next version of a decision (or version 1 when `prev` is undefined). */
+export function buildDecision(id: string, prev: Decision | undefined, req: PutDecisionRequest, author: Author, now: Date, revision: number): Decision {
+  const at = now.toISOString();
+  const rationale = req.rationale ?? prev?.rationale;
+  return {
+    id,
+    version: (prev?.version ?? 0) + 1,
+    title: req.title,
+    summary: req.summary,
+    ...(rationale ? { rationale } : {}),
+    affects: req.affects ?? prev?.affects ?? [],
+    status: req.status ?? prev?.status ?? "active",
+    author,
+    createdAt: prev?.createdAt ?? at,
+    updatedAt: at,
+    revision,
+  };
+}
+
+/** One event per decision version: an item in the shared feed that points at the decision. */
+export function decisionEvent(decision: Decision, itemId: string): StoredEvent {
+  const item: Item = {
+    id: itemId,
+    revision: decision.revision,
+    kind: "decision",
+    title: decision.title,
+    body: decision.summary,
+    author: decision.author,
+    createdAt: decision.updatedAt,
+    decisionId: decision.id,
+    decisionVersion: decision.version,
+  };
+  return {
+    revision: decision.revision,
+    type: "decision",
+    at: decision.updatedAt,
+    actorUid: decision.author.memberId,
+    actorSessionId: decision.author.sessionId,
+    data: { itemId, decisionId: decision.id, version: decision.version, status: decision.status },
+    feed: "item",
+    item,
+    decision,
+  };
+}
+
+export function briefEvent(brief: Brief, revision: number): StoredEvent {
+  return {
+    revision,
+    type: "memory.brief",
+    at: brief.updatedAt,
+    actorUid: brief.updatedBy.memberId,
+    actorSessionId: brief.updatedBy.sessionId,
+    data: { version: brief.version },
+    feed: "system",
+    brief,
+  };
+}
+
+/** Stale-version check shared by every store. */
+export function checkBase(what: string, current: number, base: number) {
+  if (current !== base) throw new StaleVersionError(what, current);
 }

@@ -2,8 +2,39 @@ import { randomUUID } from "node:crypto";
 import { deleteApp, initializeApp, type App } from "firebase-admin/app";
 import { getDatabase, type Database } from "firebase-admin/database";
 import { getFirestore, type DocumentReference, type Firestore, type Transaction } from "firebase-admin/firestore";
-import type { Identity, ListItemsQuery, ListItemsResponse, PostItemRequest, PostItemResponse, RepoIdentity } from "@hivelink/protocol";
-import { buildItemEvent, checkInvite, checkRepo, isActive, itemFingerprint, padRevision, requestKey, systemEvent } from "./rules.js";
+import type {
+  Author,
+  Brief,
+  Decision,
+  Identity,
+  ListItemsQuery,
+  ListItemsResponse,
+  MemoryState,
+  PostItemRequest,
+  PostItemResponse,
+  PutBriefRequest,
+  PutBriefResponse,
+  PutDecisionRequest,
+  PutDecisionResponse,
+  RepoIdentity,
+} from "@hivelink/protocol";
+import {
+  briefEvent,
+  briefFingerprint,
+  buildDecision,
+  buildItemEvent,
+  checkBase,
+  checkInvite,
+  checkRepo,
+  decisionEvent,
+  decisionFingerprint,
+  decisionIdFor,
+  isActive,
+  itemFingerprint,
+  padRevision,
+  requestKey,
+  systemEvent,
+} from "./rules.js";
 import {
   NotFoundError,
   RequestIdConflictError,
@@ -407,6 +438,94 @@ export class FirebaseStore implements Store {
     }
     if (!out.item) throw new Error("item event without item");
     return { item: out.item, revision: out.revision, duplicate: false };
+  }
+
+  // ---- shared memory -----------------------------------------------------------
+  // rooms/{id}/memory/brief                    current brief
+  // rooms/{id}/decisions/{DEC-n}               latest version of each decision
+  // rooms/{id}/decisions/{DEC-n}/versions/{v}  every version (never deleted)
+  // rooms/{id}.decisionCount                   allocates the next DEC number atomically
+
+  async getMemory(roomId: string): Promise<MemoryState> {
+    const room = this.room(roomId);
+    const [briefSnap, decs, revision] = await Promise.all([room.collection("memory").doc("brief").get(), room.collection("decisions").get(), this.getRevision(roomId)]);
+    this.usage.firestoreReads += 1 + Math.max(1, decs.size);
+    return {
+      revision,
+      brief: briefSnap.exists ? (briefSnap.data() as Brief) : null,
+      decisions: decs.docs.map((d) => d.data() as Decision).sort((a, b) => a.id.localeCompare(b.id)),
+    };
+  }
+
+  async putBrief(roomId: string, author: Author, req: PutBriefRequest, now: Date): Promise<PutBriefResponse> {
+    const fp = briefFingerprint(req);
+    return this.inRoomTx(roomId, async (tx, room, append) => {
+      const ref = this.room(roomId);
+      const reqRef = ref.collection("requests").doc(requestKey(author.memberId, req.requestId));
+      const briefRef = ref.collection("memory").doc("brief");
+      const [prior, cur] = await Promise.all([tx.get(reqRef), tx.get(briefRef)]);
+      this.usage.firestoreReads += 2;
+      if (prior.exists) {
+        const p = prior.data() as { fingerprint: string; brief?: Brief };
+        if (p.fingerprint !== fp || !p.brief) throw new RequestIdConflictError();
+        return { brief: p.brief, revision: room.revision, duplicate: true };
+      }
+      const current = cur.exists ? (cur.data() as Brief) : undefined;
+      checkBase("The project brief", current?.version ?? 0, req.baseVersion);
+      const brief: Brief = { text: req.text, version: (current?.version ?? 0) + 1, updatedAt: now.toISOString(), updatedBy: author };
+      const ev = append((r) => briefEvent(brief, r), { actorUid: author.memberId, action: "memory.brief", details: { version: brief.version } });
+      tx.set(briefRef, brief);
+      tx.set(reqRef, { fingerprint: fp, revision: ev.revision, brief });
+      this.usage.firestoreWrites += 2;
+      return { brief, revision: ev.revision, duplicate: false };
+    });
+  }
+
+  async putDecision(roomId: string, author: Author, req: PutDecisionRequest, now: Date): Promise<PutDecisionResponse> {
+    const fp = decisionFingerprint(req);
+    return this.inRoomTx(roomId, async (tx, room, append) => {
+      const ref = this.room(roomId);
+      const reqRef = ref.collection("requests").doc(requestKey(author.memberId, req.requestId));
+      const decRef = req.id ? ref.collection("decisions").doc(req.id) : undefined;
+      const [prior, cur] = await Promise.all([tx.get(reqRef), decRef ? tx.get(decRef) : Promise.resolve(undefined)]);
+      this.usage.firestoreReads += decRef ? 2 : 1;
+      if (prior.exists) {
+        const p = prior.data() as { fingerprint: string; decision?: Decision };
+        if (p.fingerprint !== fp || !p.decision) throw new RequestIdConflictError();
+        return { decision: p.decision, revision: room.revision, duplicate: true };
+      }
+      let id: string;
+      let prev: Decision | undefined;
+      const count = (room as RoomRecord & { decisionCount?: number }).decisionCount ?? 0;
+      if (req.id) {
+        if (!cur?.exists) throw new NotFoundError("decision");
+        prev = cur.data() as Decision;
+        checkBase(`Decision ${req.id}`, prev.version, req.baseVersion ?? 0);
+        id = req.id;
+      } else {
+        id = decisionIdFor(count + 1);
+        tx.update(ref, { decisionCount: count + 1 });
+        this.usage.firestoreWrites++;
+      }
+      const decision = buildDecision(id, prev, req, author, now, room.revision + 1);
+      append(() => decisionEvent(decision, randomUUID()), {
+        actorUid: author.memberId,
+        action: prev ? "decision.update" : "decision.create",
+        details: { id, version: decision.version, status: decision.status },
+      });
+      const latest = ref.collection("decisions").doc(id);
+      tx.set(latest, decision);
+      tx.set(latest.collection("versions").doc(String(decision.version).padStart(6, "0")), decision);
+      tx.set(reqRef, { fingerprint: fp, revision: decision.revision, decision });
+      this.usage.firestoreWrites += 3;
+      return { decision, revision: decision.revision, duplicate: false };
+    });
+  }
+
+  async decisionHistory(roomId: string, id: string): Promise<Decision[]> {
+    const q = await this.room(roomId).collection("decisions").doc(id).collection("versions").orderBy("version").get();
+    this.usage.firestoreReads += Math.max(1, q.size);
+    return q.docs.map((d) => d.data() as Decision);
   }
 
   async listItems(roomId: string, query: ListItemsQuery): Promise<ListItemsResponse> {

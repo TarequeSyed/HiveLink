@@ -24,6 +24,8 @@ export const ErrorBodySchema = z.object({
   code: z.enum(ERROR_CODES),
   message: z.string(),
   revision: z.number().int().nonnegative().optional(),
+  /** On STALE_REVISION: the current version of the thing you tried to change. */
+  currentVersion: z.number().int().nonnegative().optional(),
 });
 export type ErrorBody = z.infer<typeof ErrorBodySchema>;
 
@@ -57,6 +59,9 @@ export const ItemSchema = z.object({
   body: z.string(),
   author: IdentitySchema,
   createdAt: z.string(),
+  /** Set when this item announces a shared-memory decision version. */
+  decisionId: z.string().optional(),
+  decisionVersion: z.number().int().positive().optional(),
 });
 export type Item = z.infer<typeof ItemSchema>;
 
@@ -96,6 +101,7 @@ export class HiveLinkError extends Error {
     public readonly code: ErrorCode,
     message: string,
     public readonly revision?: number,
+    public readonly currentVersion?: number,
   ) {
     super(message);
     this.name = "HiveLinkError";
@@ -133,3 +139,5 @@ export type ListStreamEventsResponse = z.infer<typeof ListStreamEventsResponseSc
 export * from "./repo.js";
 
 export { identityMessage, serverIdForPublicKey, verifyIdentityProof } from "./identity.js";
+
+export * from "./memory.js";

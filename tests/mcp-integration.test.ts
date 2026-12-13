@@ -71,7 +71,16 @@ describe("MCP clients through local daemons", () => {
   it("exposes only the documented tools, none taking room or identity arguments", async () => {
     const c = await connect("ada");
     const { tools } = await c.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["get_project_context", "get_room_status", "publish_decision", "read_messages", "report_agent_status", "send_message"]);
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "get_decisions",
+      "get_project_context",
+      "get_room_status",
+      "publish_decision",
+      "read_messages",
+      "report_agent_status",
+      "send_message",
+      "update_project_brief",
+    ]);
     for (const t of tools) {
       expect(Object.keys(t.inputSchema.properties ?? {}).filter((p) => /room|user|member|session|token|workspace/i.test(p))).toEqual([]);
     }
@@ -89,6 +98,16 @@ describe("MCP clients through local daemons", () => {
     await call(b, "send_message", { body: "Backend will use string userId." });
     const back = await call(a, "read_messages", { kind: "message" });
     expect(back.json["items"].at(-1).author.sessionId).toBe(ids.bo.sessionId);
+    // Structured memory through MCP: brief, context, update with a stale base version.
+    expect((await call(a, "update_project_brief", { text: "Marking app", base_version: 0 })).json["brief"].version).toBe(1);
+    const ctx = await call(b, "get_project_context");
+    expect(ctx.json["brief"].text).toBe("Marking app");
+    expect(ctx.json["decisions"][0]).toMatchObject({ id: "DEC-001", version: 1, title: "IDs are strings" });
+    expect((await call(b, "publish_decision", { title: "IDs are strings", summary: "UUID strings", decision_id: "DEC-001", base_version: 1 })).json["decision"].version).toBe(2);
+    const stale = await call(a, "publish_decision", { title: "IDs are strings", summary: "late edit", decision_id: "DEC-001", base_version: 1 });
+    expect(stale.isError).toBe(true);
+    expect(stale.json).toMatchObject({ code: "STALE_REVISION", currentVersion: 2 });
+    expect((await call(a, "get_decisions", { decision_id: "DEC-001" })).json["versions"]).toHaveLength(2);
     const st = await call(b, "report_agent_status", { status: "implementing users API" });
     expect(st.isError).toBe(false);
   });

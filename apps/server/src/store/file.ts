@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync, ftruncateSync } from "node:fs";
 import { join } from "node:path";
-import type { Identity, ListItemsQuery, PostItemRequest, RepoIdentity } from "@hivelink/protocol";
+import type { Author, Identity, ListItemsQuery, PostItemRequest, PutBriefRequest, PutDecisionRequest, RepoIdentity } from "@hivelink/protocol";
 import { MemoryStore } from "./memory.js";
 import type { EventListener, InviteRecord, PresenceRecord, SessionRecord, Store, UserRef } from "./types.js";
 
@@ -31,7 +31,7 @@ interface JournalEntry {
   ids?: string[];
 }
 
-const MUTATIONS = ["createRoom", "createInvite", "revokeInvite", "redeemInvite", "createSession", "revokeSession", "endMembership", "postItem"] as const;
+const MUTATIONS = ["createRoom", "createInvite", "revokeInvite", "redeemInvite", "createSession", "revokeSession", "endMembership", "postItem", "putBrief", "putDecision"] as const;
 type Mutation = (typeof MUTATIONS)[number];
 
 function pidAlive(pid: number): boolean {
@@ -175,7 +175,28 @@ export class FileStore implements Store {
     }
   }
 
+  putBrief(roomId: string, author: Author, req: PutBriefRequest, now: Date) {
+    this.record("putBrief", [roomId, author, req, now]);
+    return this.mem.putBrief(roomId, author, req, now);
+  }
+  putDecision(roomId: string, author: Author, req: PutDecisionRequest, now: Date) {
+    const id = randomUUID();
+    this.record("putDecision", [roomId, author, req, now], [id]);
+    this.pendingId = id;
+    try {
+      return this.mem.putDecision(roomId, author, req, now);
+    } finally {
+      this.pendingId = undefined;
+    }
+  }
+
   // ---- reads and ephemeral state -----------------------------------------
+  getMemory(roomId: string) {
+    return this.mem.getMemory(roomId);
+  }
+  decisionHistory(roomId: string, id: string) {
+    return this.mem.decisionHistory(roomId, id);
+  }
   getRoom(roomId: string) {
     return this.mem.getRoom(roomId);
   }

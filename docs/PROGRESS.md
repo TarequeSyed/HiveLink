@@ -29,6 +29,16 @@ Status: implemented. Emulator-tested. Production sign-in waits for the owner's F
 
 Later: successor handover and takeover, and the encrypted Firebase backup.
 
+## Live test: two laptops over the internet (2026-12-12, reported by the owner)
+
+- Setup: the owner's laptop ran `hivelink host --room "Test" --tunnel cloudflare --no-repo` (real Cloudflare quick tunnel). A friend's Windows laptop, in a different place, used the ready-built zip (`HiveLink-friend-v2.zip`). Both signed in with real Google accounts through `hivelink login` against Firebase project `hivelink01`.
+- Worked (as reported by the owner): Google sign-in on both laptops; the friend joined the room with the full join link; `hivelink status` showed both members; both Antigravity IDEs exchanged a decision and messages through the HiveLink MCP tools.
+- Problems found and fixed:
+  1. The zipped copy could not find `config/firebase.public.json` (the lookup assumed the repository layout). Fixed: walk up from the module (commit 51449c2).
+  2. `hivelink setup antigravity` on the friend's laptop: `agy plugin install` failed with "Access is denied" renaming into the plugins folder, most likely because Antigravity held the old folder open. A manual copy worked and `agy plugin list` showed the plugin. Fixed: setup now prints agy's real error and, for this error, copies the plugin into place itself.
+  3. `cloudflared` was not found in a PowerShell window opened before installing it (stale PATH). Documented.
+- Not verified: joining with only the code (the Firestore rules were not yet published in the console, so the registry read was refused); whether the plugin hook injected updates on the friend's laptop.
+
 ## Architecture amendments
 
 - Amendment 1: Firebase replaces PostgreSQL and Drizzle (Phase 2).

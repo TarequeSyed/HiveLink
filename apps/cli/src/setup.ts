@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, readFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,8 @@ export interface SetupOptions {
   remove: boolean;
   /** For tests: skip running agy. */
   agyPath?: string | null;
+  /** For tests: arguments placed before agy's own (e.g. a script when agyPath is node). */
+  agyPrefixArgs?: string[];
 }
 
 export interface SetupResult {
@@ -26,6 +28,30 @@ export interface SetupResult {
 function findAgy(): string | undefined {
   const candidate = join(homedir(), ".gemini", "bin", process.platform === "win32" ? "agy.exe" : "agy");
   return existsSync(candidate) ? candidate : undefined;
+}
+
+/** agy prints the useful part on stderr; execFileSync's message only says "Command failed". */
+export function agyErrorText(e: unknown): string {
+  const err = e as { stderr?: Buffer | string; stdout?: Buffer | string; message?: string };
+  const text = [err.stderr, err.stdout].map((b) => (b ? b.toString() : "")).join("\n").trim();
+  const line = text.split(/\r?\n/).find((l) => /error|denied|failed/i.test(l)) ?? text.split(/\r?\n/)[0];
+  return (line || err.message?.split("\n")[0] || "unknown error").trim().slice(0, 400);
+}
+
+/** Copies the plugin folder into Antigravity's plugins directory, replacing an old copy and install leftovers. */
+export function copyPluginDirectly(pluginsDir: string, source = pluginDir()): { ok: boolean; error?: string } {
+  try {
+    mkdirSync(pluginsDir, { recursive: true });
+    for (const name of readdirSync(pluginsDir)) {
+      if (name.startsWith(".install-")) rmSync(join(pluginsDir, name), { recursive: true, force: true });
+    }
+    const target = join(pluginsDir, "hivelink");
+    rmSync(target, { recursive: true, force: true });
+    cpSync(source, target, { recursive: true });
+    return { ok: existsSync(join(target, "plugin.json")) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 function adapterBinPath(): string {
@@ -84,11 +110,24 @@ export function setupAntigravity(opts: SetupOptions): SetupResult {
       notes.push(`Antigravity CLI (agy) not found. Install the plugin manually: agy plugin install "${pluginDir()}"`);
     } else {
       try {
-        execFileSync(agy, opts.remove ? ["plugin", "uninstall", "hivelink"] : ["plugin", "install", pluginDir()], { stdio: "pipe", timeout: 60_000 });
+        execFileSync(agy, [...(opts.agyPrefixArgs ?? []), ...(opts.remove ? ["plugin", "uninstall", "hivelink"] : ["plugin", "install", pluginDir()])], { stdio: "pipe", timeout: 60_000 });
         plugin = opts.remove ? "uninstalled" : "installed";
       } catch (e) {
-        plugin = "failed";
-        notes.push(`agy plugin ${opts.remove ? "uninstall" : "install"} failed: ${e instanceof Error ? e.message.split("\n")[0] : "unknown"}`);
+        const detail = agyErrorText(e);
+        if (!opts.remove && /access is denied|EPERM|EBUSY/i.test(detail)) {
+          // Seen live on Windows: agy's final rename fails while Antigravity holds the old plugin folder.
+          // Copying the plugin into place directly worked, and agy then lists it normally.
+          const r = copyPluginDirectly(join(dir, "plugins"));
+          plugin = r.ok ? "installed" : "failed";
+          notes.push(
+            r.ok
+              ? "agy could not replace the plugin folder (Antigravity probably has it open), so HiveLink copied the plugin into place directly. Reload Antigravity."
+              : `Plugin install failed: ${detail}. Close Antigravity completely (including the tray icon) and run this again. ${r.error ?? ""}`.trim(),
+          );
+        } else {
+          plugin = "failed";
+          notes.push(`agy plugin ${opts.remove ? "uninstall" : "install"} failed: ${detail}`);
+        }
       }
     }
   }

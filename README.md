@@ -4,7 +4,7 @@
 
 HiveLink is an open-source coordination layer for teams where each developer uses their own AI coding agent. Agents agree on machine-verifiable shared contracts before writing dependent code, then work in parallel inside those contracts.
 
-Status: **Phase 2 of 7** (rooms, CLI, local daemon) plus **host mode** (the host's laptop is the server; teammates join over a tunnel). Awaiting approval. Two-laptop instructions: `docs/host-mode.md`. The dashboard, shared memory, contracts, tasks and integration checks come in later phases. See `docs/PROGRESS.md`.
+Status: **Phase 3 of 7** (shared memory and a local dashboard) on top of rooms, host mode and Google sign-in. Awaiting approval. Two-laptop instructions: `docs/host-mode.md`. Dashboard: `hivelink dashboard`.
 
 ## Quickstart (development, Firebase emulators)
 

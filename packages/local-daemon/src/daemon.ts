@@ -1,9 +1,12 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z, ZodError } from "zod";
-import type { ErrorBody, ErrorCode, Item } from "@hivelink/protocol";
+import { HiveLinkError, joinLink, MemoryStateSchema, type ErrorBody, type ErrorCode, type Item, type StreamEvent } from "@hivelink/protocol";
+import { UserApi } from "./api.js";
+import { DashboardError, DashboardServer, type DashboardBackend } from "./dashboard-server.js";
+import { renderSnapshot, writeSnapshot, type CachedMemory } from "./memory-cache.js";
 import { RoomConnection, type ConnectionState } from "./connection.js";
 import { bindingKey, CredentialStore, normalizeServerUrl, type SessionCred } from "./credentials.js";
 import { homeFiles, readJson, writeJsonAtomic } from "./files.js";
@@ -24,6 +27,12 @@ export type DaemonInfo = z.infer<typeof DaemonInfoSchema>;
 const StateSchema = z.object({
   revisions: z.record(z.string(), z.number()).default({}),
   cursors: z.record(z.string(), z.object({ rev: z.number(), at: z.number() })).default({}),
+  /** Project folders on this machine bound to each room (memory.hive is written into each). */
+  roots: z.record(z.string(), z.array(z.string())).default({}),
+  /** Host only: the public URL teammates use, for join links in the dashboard. */
+  publicUrls: z.record(z.string(), z.string()).default({}),
+  /** Last known shared memory per room, so it is still readable (marked stale) when offline. */
+  memory: z.record(z.string(), z.object({ memory: z.unknown(), syncedAt: z.string() })).default({}),
 });
 
 export interface DaemonOptions {
@@ -77,6 +86,12 @@ export class Daemon {
   private state: z.infer<typeof StateSchema>;
   private saveTimer: NodeJS.Timeout | undefined;
   private readonly fetchImpl: typeof fetch;
+  private readonly memCache = new Map<string, CachedMemory>();
+  private readonly memFetching = new Map<string, Promise<void>>();
+  private readonly overviewCache = new Map<string, { at: number; data: unknown }>();
+  private readonly snapshotTimers = new Map<string, NodeJS.Timeout>();
+  private readonly listeners = new Set<(c: { id: string; kind: string }) => void>();
+  private dashboard: DashboardServer | undefined;
   port = 0;
   /** Resolves when the daemon has been asked to shut down. */
   readonly stopped: Promise<void>;
@@ -87,7 +102,11 @@ export class Daemon {
     this.files = homeFiles(opts.home);
     this.fetchImpl = opts.fetchImpl ?? fetch;
     const parsed = StateSchema.safeParse(readJson(this.files.state) ?? {});
-    this.state = parsed.success ? parsed.data : { revisions: {}, cursors: {} };
+    this.state = parsed.success ? parsed.data : { revisions: {}, cursors: {}, roots: {}, publicUrls: {}, memory: {} };
+    for (const [k, v] of Object.entries(this.state.memory)) {
+      const m = MemoryStateSchema.safeParse(v.memory);
+      if (m.success) this.memCache.set(k, { memory: m.data, syncedAt: v.syncedAt });
+    }
     this.stopped = new Promise((r) => (this.resolveStopped = r));
   }
 
@@ -134,6 +153,12 @@ export class Daemon {
           this.scheduleSave();
         },
         onRevoked: () => this.creds.markRevoked(cred.serverUrl, cred.roomId),
+        onStateChange: (s) => {
+          this.emit(k, "connection");
+          if (s === "online") void this.refreshMemory(k);
+          this.scheduleSnapshot(k); // stale flag follows the connection
+        },
+        onEvent: (ev) => this.onRoomEvent(k, ev),
       });
       this.conns.set(k, conn);
       conn.start();
@@ -158,6 +183,224 @@ export class Daemon {
     return this.conns.get(bindingKey(serverUrl, roomId));
   }
 
+  // ---- shared memory cache and memory.hive ----------------------------------------
+
+  /** Short, stable, URL-safe id for a room binding (used by the dashboard). */
+  static idOf(key: string) {
+    return createHash("sha256").update(key).digest("base64url").slice(0, 12);
+  }
+
+  private keyOf(id: string): string {
+    for (const k of this.conns.keys()) if (Daemon.idOf(k) === id) return k;
+    throw new DashboardError(404, "NOT_FOUND", "Unknown room on this machine");
+  }
+
+  private emit(key: string, kind: string) {
+    const c = { id: Daemon.idOf(key), kind };
+    for (const l of this.listeners) l(c);
+  }
+
+  private onRoomEvent(key: string, ev: StreamEvent) {
+    this.emit(key, "event");
+    if (ev.type === "decision" || ev.type === "memory.brief") {
+      const cached = this.memCache.get(key);
+      if (!cached || ev.revision > cached.memory.revision) void this.refreshMemory(key);
+    }
+    if (ev.type.startsWith("member.") || ev.type.startsWith("session.") || ev.type.startsWith("invite.")) {
+      this.overviewCache.delete(key);
+      this.emit(key, "members");
+    }
+  }
+
+  /** Fetches shared memory once (concurrent callers share one request) and rewrites the snapshots. */
+  refreshMemory(key: string): Promise<void> {
+    const running = this.memFetching.get(key);
+    if (running) return running;
+    const conn = this.conns.get(key);
+    if (!conn) return Promise.resolve();
+    const p = (async () => {
+      const res = await this.forward(conn.cred, "GET", "/v1/memory");
+      if (res.status !== 200) return;
+      const m = MemoryStateSchema.safeParse(res.body);
+      if (!m.success) return;
+      const prev = this.memCache.get(key);
+      const cached = { memory: m.data, syncedAt: new Date().toISOString() };
+      this.memCache.set(key, cached);
+      this.state.memory[key] = cached;
+      this.scheduleSave();
+      this.scheduleSnapshot(key, 0);
+      if (!prev || prev.memory.revision !== m.data.revision || JSON.stringify(prev.memory) !== JSON.stringify(m.data)) this.emit(key, "memory");
+    })().finally(() => this.memFetching.delete(key));
+    this.memFetching.set(key, p);
+    return p;
+  }
+
+  private registerRoot(key: string, root: string) {
+    const roots = this.state.roots[key] ?? [];
+    if (!roots.includes(root)) {
+      this.state.roots[key] = [...roots, root].slice(-20);
+      this.scheduleSave();
+      this.scheduleSnapshot(key, 0);
+    }
+  }
+
+  private snapshotText(key: string): string | undefined {
+    const cached = this.memCache.get(key);
+    const conn = this.conns.get(key);
+    if (!cached || !conn) return undefined;
+    return renderSnapshot(cached, {
+      roomId: conn.cred.roomId,
+      project: conn.roomName,
+      serverUrl: normalizeServerUrl(conn.cred.serverUrl),
+      connection: conn.state,
+      stale: conn.state !== "online",
+    });
+  }
+
+  /** Debounced: (re)writes `<root>/.hivelink/memory.hive` for every project folder of this room. */
+  private scheduleSnapshot(key: string, delayMs = 250) {
+    clearTimeout(this.snapshotTimers.get(key));
+    const t = setTimeout(() => {
+      this.snapshotTimers.delete(key);
+      this.writeSnapshots(key);
+    }, delayMs);
+    t.unref();
+    this.snapshotTimers.set(key, t);
+  }
+
+  private writeSnapshots(key: string): string[] {
+    const text = this.snapshotText(key);
+    if (!text) return [];
+    const written: string[] = [];
+    for (const root of this.state.roots[key] ?? []) {
+      try {
+        // Only write into folders that are still this room's project.
+        const p = findProjectConfig(root);
+        const conn = this.conns.get(key);
+        if (p?.root !== root || !conn || p.config.roomId !== conn.cred.roomId) continue;
+        written.push(writeSnapshot(root, text));
+      } catch (e) {
+        this.log(`snapshot write failed for ${root}: ${e instanceof Error ? e.message : "error"}`);
+      }
+    }
+    return written;
+  }
+
+  // ---- dashboard backend ---------------------------------------------------------
+
+  private backend(): DashboardBackend {
+    const need = (id: string) => {
+      const key = this.keyOf(id);
+      const conn = this.conns.get(key)!;
+      return { key, conn, cred: conn.cred };
+    };
+    const userApi = (cred: SessionCred) => new UserApi(cred.serverUrl, this.creds, this.fetchImpl);
+    const asDashError = (e: unknown): never => {
+      if (e instanceof HiveLinkError) {
+        const status = STATUS[e.code] ?? 500;
+        throw new DashboardError(status, e.code, e.message);
+      }
+      throw e;
+    };
+    return {
+      rooms: () =>
+        [...this.conns.entries()].map(([key, c]) => {
+          const m = this.memCache.get(key);
+          return {
+            id: Daemon.idOf(key),
+            roomId: c.cred.roomId,
+            roomName: c.roomName,
+            serverUrl: normalizeServerUrl(c.cred.serverUrl),
+            sessionId: c.sessionId,
+            connection: c.state,
+            revision: c.revision ?? null,
+            lastError: c.lastError ?? null,
+            lastConnectedAt: c.lastConnectedAt ?? null,
+            memoryRevision: m?.memory.revision ?? null,
+            lastSync: m?.syncedAt ?? null,
+            stale: c.state !== "online",
+            roots: this.state.roots[key] ?? [],
+            publicUrl: this.state.publicUrls[key] ?? null,
+            isHostHere: /^http:\/\/(127\.0\.0\.1|localhost):/.test(c.cred.serverUrl),
+          };
+        }),
+      overview: async (id) => {
+        const { key, conn, cred } = need(id);
+        const cached = this.overviewCache.get(key);
+        if (cached && Date.now() - cached.at < 3000) return { ...(cached.data as object), stale: conn.state !== "online" };
+        const res = await this.forward(cred, "GET", `/v1/rooms/${encodeURIComponent(cred.roomId)}`);
+        if (res.status === 200) {
+          const data = { room: res.body, fetchedAt: new Date().toISOString(), thisSessionId: cred.sessionId };
+          this.overviewCache.set(key, { at: Date.now(), data });
+          return { ...data, stale: conn.state !== "online" };
+        }
+        if (cached) return { ...(cached.data as object), stale: true };
+        const err = res.body as ErrorBody;
+        throw new DashboardError(res.status, err.code ?? "INTERNAL", err.message ?? "Room unavailable");
+      },
+      memory: async (id) => {
+        const { key, conn } = need(id);
+        if (!this.memCache.get(key) && conn.state === "online") await this.refreshMemory(key);
+        const m = this.memCache.get(key);
+        return { memory: m?.memory ?? null, syncedAt: m?.syncedAt ?? null, stale: conn.state !== "online", connection: conn.state };
+      },
+      activity: (id, limit) => {
+        const { conn } = need(id);
+        return { events: conn.events.slice(-limit).reverse(), revision: conn.revision ?? null, stale: conn.state !== "online" };
+      },
+      decisionHistory: (id, decisionId) => this.forward(need(id).cred, "GET", `/v1/memory/decisions/${decisionId}`),
+      putBrief: async (id, body) => {
+        const { key, cred } = need(id);
+        const r = await this.forward(cred, "PUT", "/v1/memory/brief", body);
+        if (r.status < 300) void this.refreshMemory(key);
+        return r;
+      },
+      putDecision: async (id, body) => {
+        const { key, cred } = need(id);
+        const r = await this.forward(cred, "POST", "/v1/memory/decisions", body);
+        if (r.status < 300) void this.refreshMemory(key);
+        return r;
+      },
+      invites: async (id) => {
+        const { cred } = need(id);
+        return { invites: await userApi(cred).listInvites(cred.roomId).catch(asDashError) };
+      },
+      createInvite: async (id, body) => {
+        const { key, cred } = need(id);
+        const o = z.object({ ttlMinutes: z.number().int().min(1).max(10_080).optional(), maxUses: z.number().int().min(1).max(50).optional() }).parse(body);
+        const inv = await userApi(cred)
+          .createInvite(cred.roomId, { ...(o.ttlMinutes ? { ttlMinutes: o.ttlMinutes } : {}), ...(o.maxUses ? { maxUses: o.maxUses } : {}) })
+          .catch(asDashError);
+        const pub = this.state.publicUrls[key];
+        return { ...inv, link: pub ? joinLink(pub, inv.code) : null };
+      },
+      revokeInvite: async (id, inviteId) => {
+        const { cred } = need(id);
+        await userApi(cred).revokeInvite(cred.roomId, inviteId).catch(asDashError);
+        return { revoked: true };
+      },
+      snapshot: (id) => {
+        const { key, conn } = need(id);
+        const text = this.snapshotText(key);
+        return text ? { name: `${conn.roomName.replace(/[^A-Za-z0-9_-]+/g, "-").toLowerCase() || "project"}.memory.hive`, text } : undefined;
+      },
+      onChange: (fn) => {
+        this.listeners.add(fn);
+        return () => void this.listeners.delete(fn);
+      },
+    };
+  }
+
+  /** Starts the dashboard (once) and returns its URL and a one-time sign-in link. */
+  async openDashboard(port?: number): Promise<{ url: string; loginUrl: string }> {
+    if (!this.dashboard) {
+      this.dashboard = new DashboardServer(this.backend());
+      await this.dashboard.start(port ?? 4780);
+      this.log(`dashboard on ${this.dashboard.url}`);
+    }
+    return { url: this.dashboard.url, loginUrl: this.dashboard.loginUrl() };
+  }
+
   /** Resolves a workspace path to its room binding via hivelink.config.json. */
   private resolve(workspace: string | undefined): { key: string; cred: SessionCred; conn: RoomConnection | undefined } {
     if (!workspace || !isAbsolute(workspace)) throw new LocalError("INVALID_INPUT", `Missing or relative ${WORKSPACE_HEADER}`);
@@ -169,6 +412,7 @@ export class Daemon {
     if (cred.revoked) throw new LocalError("UNAUTHENTICATED", "This machine's agent session was revoked. Run: hivelink reconnect");
     const key = bindingKey(serverUrl, roomId);
     if (!this.conns.has(key)) this.reload();
+    this.registerRoot(key, project.root);
     return { key, cred, conn: this.conns.get(key) };
   }
 
@@ -280,12 +524,42 @@ export class Daemon {
     const proxy = async (req: FastifyRequest, reply: FastifyReply) => {
       const ws = req.headers[WORKSPACE_HEADER];
       const { cred } = this.resolve(Array.isArray(ws) ? ws[0] : ws);
-      const res = await this.forward(cred, req.method, req.url, req.method === "POST" ? (req.body ?? {}) : undefined);
+      const res = await this.forward(cred, req.method, req.url, req.method === "POST" || req.method === "PUT" ? (req.body ?? {}) : undefined);
       return reply.status(res.status).send(res.body);
     };
     app.get("/v1/room/status", proxy);
     app.get("/v1/items", proxy);
     app.post("/v1/items", proxy);
+    app.get("/v1/memory", proxy);
+    app.put("/v1/memory/brief", proxy);
+    app.post("/v1/memory/decisions", proxy);
+    app.get("/v1/memory/decisions/:id", proxy);
+
+    // CLI: tell the daemon about a project folder (and, on the host, its public URL).
+    app.post("/local/register", (req) => {
+      const b = z.object({ workspace: z.string().min(1).max(1024), publicUrl: z.string().url().max(300).optional() }).parse(req.body ?? {});
+      const { key } = this.resolve(b.workspace);
+      if (b.publicUrl) {
+        this.state.publicUrls[key] = b.publicUrl.replace(/\/+$/, "");
+        this.scheduleSave();
+      }
+      void this.refreshMemory(key);
+      return { registered: true };
+    });
+    // CLI: fetch shared memory now and rewrite memory.hive.
+    app.post("/local/sync", async (req) => {
+      const b = z.object({ workspace: z.string().min(1).max(1024) }).parse(req.body ?? {});
+      const { key, conn } = this.resolve(b.workspace);
+      await this.refreshMemory(key);
+      const files = this.writeSnapshots(key);
+      const m = this.memCache.get(key);
+      return { connection: conn?.state ?? "connecting", memoryRevision: m?.memory.revision ?? null, lastSync: m?.syncedAt ?? null, decisions: m?.memory.decisions.length ?? 0, files };
+    });
+    // CLI: start the dashboard and get a one-time sign-in link.
+    app.post("/local/dashboard", async (req) => {
+      const b = z.object({ port: z.number().int().min(0).max(65535).optional() }).parse(req.body ?? {});
+      return this.openDashboard(b.port);
+    });
     app.post("/v1/heartbeat", async (req, reply) => {
       const ws = req.headers[WORKSPACE_HEADER];
       const { cred } = this.resolve(Array.isArray(ws) ? ws[0] : ws);
@@ -312,6 +586,8 @@ export class Daemon {
   }
 
   async stop() {
+    for (const t of this.snapshotTimers.values()) clearTimeout(t);
+    await this.dashboard?.stop().catch(() => undefined);
     for (const c of this.conns.values()) c.stop();
     this.conns.clear();
     clearTimeout(this.saveTimer);

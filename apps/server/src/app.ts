@@ -8,6 +8,9 @@ import {
   CreateInviteRequestSchema,
   CreateRoomRequestSchema,
   CreateSessionRequestSchema,
+  DecisionIdSchema,
+  PutBriefRequestSchema,
+  PutDecisionRequestSchema,
   HeartbeatRequestSchema,
   JoinRequestSchema,
   LIMITS,
@@ -36,7 +39,7 @@ import type { ServerIdentity } from "./server-identity.js";
 import { presenceOf, PRESENCE_STALE_MS } from "./presence.js";
 import { MemoryStore } from "./store/memory.js";
 import { isActive } from "./store/rules.js";
-import { NotFoundError, RequestIdConflictError, type SessionRecord, type Store, type StoredEvent } from "./store/types.js";
+import { NotFoundError, RequestIdConflictError, StaleVersionError, type SessionRecord, type Store, type StoredEvent } from "./store/types.js";
 
 type Principal = { kind: "user"; user: VerifiedUser } | { kind: "session"; session: SessionRecord };
 
@@ -158,6 +161,9 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
       return send(reply, "INVALID_INPUT", error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
     }
     if (error instanceof RequestIdConflictError) return send(reply, "CONFLICT", error.message);
+    if (error instanceof StaleVersionError) {
+      return reply.status(409).send({ code: "STALE_REVISION", message: error.message, currentVersion: error.currentVersion } satisfies ErrorBody);
+    }
     if (error instanceof NotFoundError) return send(reply, "NOT_FOUND", error.message);
     if (error.statusCode === 429) return send(reply, "RATE_LIMITED", "Too many requests");
     if (error.statusCode === 413) return send(reply, "INVALID_INPUT", "Request body too large");
@@ -507,8 +513,51 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
       body: redactSecrets(parsed.body),
       ...(parsed.title !== undefined ? { title: redactSecrets(parsed.title) } : {}),
     };
+    if (clean.kind === "decision") {
+      // A plain "decision" post becomes a structured shared-memory decision (version 1).
+      const title = clean.title ?? clean.body.split("\n")[0]!.slice(0, 160);
+      const r = await store.putDecision(s.roomId, identityOf(s), { requestId: clean.requestId, title, summary: clean.body.slice(0, 4000) }, now());
+      const page = await store.listItems(s.roomId, { sinceRevision: r.decision.revision - 1, limit: 1, kind: "decision" });
+      const item = page.items.find((i) => i.decisionId === r.decision.id && i.decisionVersion === r.decision.version);
+      if (!item) return fail("INTERNAL", "decision item missing");
+      return reply.status(r.duplicate ? 200 : 201).send({ item, revision: r.revision, duplicate: r.duplicate });
+    }
     const result = await store.postItem(s.roomId, identityOf(s), clean, now());
     return reply.status(result.duplicate ? 200 : 201).send(result);
+  });
+
+  // ---- shared memory (agent session credential; identity and room come from it) ----
+  app.get("/v1/memory", async (req) => {
+    const s = sessionOf(req);
+    return store.getMemory(s.roomId);
+  });
+
+  app.put("/v1/memory/brief", async (req, reply) => {
+    const s = sessionOf(req);
+    const body = PutBriefRequestSchema.parse(req.body);
+    const r = await store.putBrief(s.roomId, identityOf(s), { ...body, text: redactSecrets(body.text) }, now());
+    return reply.status(r.duplicate ? 200 : 201).send(r);
+  });
+
+  app.post("/v1/memory/decisions", async (req, reply) => {
+    const s = sessionOf(req);
+    const body = PutDecisionRequestSchema.parse(req.body);
+    const clean = {
+      ...body,
+      title: redactSecrets(body.title),
+      summary: redactSecrets(body.summary),
+      ...(body.rationale !== undefined ? { rationale: redactSecrets(body.rationale) } : {}),
+    };
+    const r = await store.putDecision(s.roomId, identityOf(s), clean, now());
+    return reply.status(r.duplicate ? 200 : 201).send(r);
+  });
+
+  app.get("/v1/memory/decisions/:id", async (req) => {
+    const s = sessionOf(req);
+    const { id } = z.object({ id: DecisionIdSchema }).parse(req.params);
+    const versions = await store.decisionHistory(s.roomId, id);
+    if (!versions.length) return fail("NOT_FOUND", "Decision not found");
+    return { id, versions };
   });
 
   app.get("/v1/items", async (req) => {

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { openSync } from "node:fs";
-import { HiveLinkClient, HiveLinkError } from "@hivelink/protocol";
+import { HiveLinkClient, HiveLinkError, type ErrorCode } from "@hivelink/protocol";
 import { DaemonInfoSchema, WORKSPACE_HEADER, type BindingStatus, type DaemonInfo } from "./daemon.js";
 import { homeFiles, readJson } from "./files.js";
 
@@ -9,14 +9,17 @@ export function readDaemonInfo(home: string): DaemonInfo | undefined {
   return p.success && p.data.port > 0 ? p.data : undefined;
 }
 
-async function localCall(info: DaemonInfo, method: "GET" | "POST", path: string, timeoutMs = 3000): Promise<unknown> {
+async function localCall(info: DaemonInfo, method: "GET" | "POST", path: string, timeoutMs = 3000, body: unknown = {}): Promise<unknown> {
   const res = await fetch(`http://127.0.0.1:${info.port}${path}`, {
     method,
     headers: { authorization: `Bearer ${info.token}`, ...(method === "POST" ? { "content-type": "application/json" } : {}) },
-    ...(method === "POST" ? { body: "{}" } : {}),
+    ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
     signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!res.ok) throw new HiveLinkError("INTERNAL", `daemon HTTP ${res.status}`);
+  if (!res.ok) {
+    const e = (await res.json().catch(() => ({}))) as { code?: ErrorCode; message?: string };
+    throw new HiveLinkError(e.code ?? "INTERNAL", e.message ?? `daemon HTTP ${res.status}`);
+  }
   return res.json();
 }
 
@@ -80,6 +83,27 @@ export async function daemonStatus(home: string): Promise<{ running: false } | {
 export async function reloadDaemon(home: string): Promise<void> {
   const info = await daemonHealthy(home);
   if (info) await localCall(info, "POST", "/local/reload").catch(() => undefined);
+}
+
+/** Tells the daemon about a project folder so memory.hive is written there (and, on the host, the public URL). */
+export async function registerWorkspace(home: string, workspace: string, publicUrl?: string): Promise<void> {
+  const info = await daemonHealthy(home);
+  if (info) await localCall(info, "POST", "/local/register", 5000, { workspace, ...(publicUrl ? { publicUrl } : {}) }).catch(() => undefined);
+}
+
+export async function syncWorkspace(
+  home: string,
+  workspace: string,
+): Promise<{ connection: string; memoryRevision: number | null; lastSync: string | null; decisions: number; files: string[] }> {
+  const info = await daemonHealthy(home);
+  if (!info) throw new HiveLinkError("OFFLINE", "The HiveLink daemon is not running. Run: hivelink daemon start");
+  return (await localCall(info, "POST", "/local/sync", 20_000, { workspace })) as never;
+}
+
+export async function openDashboard(home: string, port?: number): Promise<{ url: string; loginUrl: string }> {
+  const info = await daemonHealthy(home);
+  if (!info) throw new HiveLinkError("OFFLINE", "The HiveLink daemon is not running. Run: hivelink daemon start");
+  return (await localCall(info, "POST", "/local/dashboard", 15_000, port === undefined ? {} : { port })) as never;
 }
 
 /** A HiveLinkClient that talks to the local daemon on behalf of a workspace. */

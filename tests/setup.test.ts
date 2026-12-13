@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -43,6 +43,31 @@ describe("hivelink setup antigravity (temp config dir, plugin skipped)", () => {
     writeFileSync(file(), "{ not json");
     expect(() => setupAntigravity({ configDir: dir, plugin: false, remove: false })).toThrow(/not valid JSON/);
     expect(readFileSync(file(), "utf8")).toBe("{ not json");
+  });
+
+  it("falls back to copying the plugin when agy cannot replace a locked plugin folder (seen live on Windows)", () => {
+    const fake = join(dir, "fake-agy.mjs");
+    writeFileSync(fake, "console.error(\"Error: failed to copy plugin: rename C:\\\\x\\\\.install-1 C:\\\\x\\\\hivelink: Access is denied\"); process.exit(1);");
+    // Leftovers from the failed attempt, plus an old copy, both get replaced.
+    mkdirSync(join(dir, "plugins", ".install-1043468870"), { recursive: true });
+    mkdirSync(join(dir, "plugins", "hivelink"), { recursive: true });
+    writeFileSync(join(dir, "plugins", "hivelink", "stale.txt"), "old");
+    const r = setupAntigravity({ configDir: dir, plugin: true, remove: false, agyPath: process.execPath, agyPrefixArgs: [fake] });
+    expect(r.plugin).toBe("installed");
+    expect(r.notes[0]).toMatch(/copied the plugin into place directly/);
+    expect(existsSync(join(dir, "plugins", "hivelink", "plugin.json"))).toBe(true);
+    expect(existsSync(join(dir, "plugins", "hivelink", "hooks.json"))).toBe(true);
+    expect(existsSync(join(dir, "plugins", "hivelink", "stale.txt"))).toBe(false);
+    expect(existsSync(join(dir, "plugins", ".install-1043468870"))).toBe(false);
+  });
+
+  it("shows agy's real error instead of 'Command failed'", () => {
+    const fake = join(dir, "fake-agy.mjs");
+    writeFileSync(fake, "console.error(\"Error: not signed in\"); process.exit(1);");
+    const r = setupAntigravity({ configDir: dir, plugin: true, remove: false, agyPath: process.execPath, agyPrefixArgs: [fake] });
+    expect(r.plugin).toBe("failed");
+    expect(r.notes[0]).toMatch(/not signed in/);
+    expect(r.notes[0]).not.toMatch(/Command failed/);
   });
 
   it("reports when the Antigravity CLI is unavailable instead of failing", () => {

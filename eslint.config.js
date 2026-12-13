@@ -2,7 +2,7 @@ import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/node_modules/**", "**/*.tsbuildinfo"] },
+  { ignores: ["**/dist/**", "**/node_modules/**", "**/*.tsbuildinfo", "apps/dashboard/.next/**", "apps/dashboard/out/**", "apps/dashboard/next-env.d.ts"] },
   js.configs.recommended,
   ...tseslint.configs.recommendedTypeChecked,
   {
@@ -17,7 +17,12 @@ export default tseslint.config(
   { files: ["**/*.js", "**/*.mjs", "vitest.config.ts", "vitest.firebase.config.ts"], ...tseslint.configs.disableTypeChecked },
   {
     files: ["integrations/**/*.mjs", "scripts/**/*.mjs"],
-    languageOptions: { globals: { process: "readonly", Buffer: "readonly", fetch: "readonly", AbortSignal: "readonly", URLSearchParams: "readonly", URL: "readonly", console: "readonly" } },
+    languageOptions: { globals: { process: "readonly", Buffer: "readonly", fetch: "readonly", AbortSignal: "readonly", URLSearchParams: "readonly", URL: "readonly", console: "readonly", setTimeout: "readonly" } },
+  },
+  {
+    // Code inside page.evaluate() runs in the browser.
+    files: ["scripts/dashboard-preview.mjs"],
+    languageOptions: { globals: { window: "readonly", document: "readonly" } },
   },
   {
     // Test code reads untyped JSON from HTTP responses; explicit `any` stays forbidden.

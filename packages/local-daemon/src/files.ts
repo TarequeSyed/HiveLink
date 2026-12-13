@@ -35,6 +35,14 @@ export function writeJsonAtomic(path: string, value: unknown, secret = false): v
   }
 }
 
+/** Atomic text write (temp file in the same directory, then rename). */
+export function writeTextAtomic(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  writeFileSync(tmp, text, { mode: 0o644 });
+  renameSync(tmp, path);
+}
+
 export function readJson(path: string): unknown {
   if (!existsSync(path)) return undefined;
   try {

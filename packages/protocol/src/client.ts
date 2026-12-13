@@ -1,4 +1,14 @@
 import {
+  DecisionHistorySchema,
+  MemoryStateSchema,
+  PutBriefResponseSchema,
+  PutDecisionResponseSchema,
+  type DecisionHistory,
+  type MemoryState,
+  type PutBriefRequest,
+  type PutBriefResponse,
+  type PutDecisionRequest,
+  type PutDecisionResponse,
   ErrorBodySchema,
   HiveLinkError,
   ListItemsResponseSchema,
@@ -35,7 +45,7 @@ export class HiveLinkClient {
     this.extraHeaders = opts.headers ?? {};
   }
 
-  private async request(method: "GET" | "POST", path: string, body?: unknown): Promise<unknown> {
+  private async request(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<unknown> {
     let res: Response;
     try {
       res = await this.fetchImpl(`${this.base}${path}`, {
@@ -56,7 +66,7 @@ export class HiveLinkClient {
     if (!res.ok) {
       const parsed = ErrorBodySchema.safeParse(json);
       if (parsed.success) {
-        throw new HiveLinkError(parsed.data.code, parsed.data.message, parsed.data.revision);
+        throw new HiveLinkError(parsed.data.code, parsed.data.message, parsed.data.revision, parsed.data.currentVersion);
       }
       throw new HiveLinkError("INTERNAL", `Unexpected server response (HTTP ${res.status})`);
     }
@@ -74,6 +84,22 @@ export class HiveLinkClient {
     body: string;
   }): Promise<PostItemResponse> {
     return PostItemResponseSchema.parse(await this.request("POST", "/v1/items", input));
+  }
+
+  async memory(): Promise<MemoryState> {
+    return MemoryStateSchema.parse(await this.request("GET", "/v1/memory"));
+  }
+
+  async putBrief(input: PutBriefRequest): Promise<PutBriefResponse> {
+    return PutBriefResponseSchema.parse(await this.request("PUT", "/v1/memory/brief", input));
+  }
+
+  async putDecision(input: PutDecisionRequest): Promise<PutDecisionResponse> {
+    return PutDecisionResponseSchema.parse(await this.request("POST", "/v1/memory/decisions", input));
+  }
+
+  async decisionHistory(id: string): Promise<DecisionHistory> {
+    return DecisionHistorySchema.parse(await this.request("GET", `/v1/memory/decisions/${encodeURIComponent(id)}`));
   }
 
   async heartbeat(status?: string): Promise<{ revision: number }> {

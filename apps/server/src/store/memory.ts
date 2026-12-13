@@ -1,7 +1,29 @@
 import { randomUUID } from "node:crypto";
-import type { Identity, ListItemsQuery, ListItemsResponse, PostItemRequest, PostItemResponse, RepoIdentity } from "@hivelink/protocol";
+import type {
+  Author,
+  Brief,
+  Decision,
+  Identity,
+  ListItemsQuery,
+  ListItemsResponse,
+  MemoryState,
+  PostItemRequest,
+  PostItemResponse,
+  PutBriefRequest,
+  PutBriefResponse,
+  PutDecisionRequest,
+  PutDecisionResponse,
+  RepoIdentity,
+} from "@hivelink/protocol";
 import {
+  briefEvent,
+  briefFingerprint,
+  buildDecision,
   buildItemEvent,
+  checkBase,
+  decisionEvent,
+  decisionFingerprint,
+  decisionIdFor,
   checkInvite,
   checkRepo,
   isActive,
@@ -32,6 +54,11 @@ interface RoomState {
   requests: Map<string, { fingerprint: string; revision: number }>;
   audit: AuditRecord[];
   presence: Map<string, PresenceRecord>;
+  brief: Brief | null;
+  /** All versions of each decision, oldest first. */
+  decisions: Map<string, Decision[]>;
+  /** Stored results of memory mutations, for idempotent retries. */
+  memoryResults: Map<string, { fingerprint: string; result: { brief?: Brief; decision?: Decision } }>;
 }
 
 const clone = <T>(v: T): T => structuredClone(v);
@@ -91,6 +118,9 @@ export class MemoryStore implements Store {
       requests: new Map(),
       audit: [],
       presence: new Map(),
+      brief: null,
+      decisions: new Map(),
+      memoryResults: new Map(),
     };
     s.members.set(input.owner.uid, {
       roomId: room.roomId,
@@ -292,6 +322,73 @@ export class MemoryStore implements Store {
       revision: s.room.revision,
       hasMore: matching.length > page.length,
     });
+  }
+
+  getMemory(roomId: string): Promise<MemoryState> {
+    const s = this.state(roomId);
+    const decisions = [...s.decisions.values()].map((v) => clone(v[v.length - 1]!)).sort((a, b) => a.id.localeCompare(b.id));
+    return Promise.resolve({ revision: s.room.revision, brief: s.brief ? clone(s.brief) : null, decisions });
+  }
+
+  putBrief(roomId: string, author: Author, req: PutBriefRequest, now: Date): Promise<PutBriefResponse> {
+    const s = this.state(roomId);
+    const key = requestKey(author.memberId, req.requestId);
+    const fp = briefFingerprint(req);
+    const prior = s.memoryResults.get(key);
+    if (prior) {
+      if (prior.fingerprint !== fp || !prior.result.brief) return Promise.reject(new RequestIdConflictError());
+      return Promise.resolve({ brief: clone(prior.result.brief), revision: s.room.revision, duplicate: true });
+    }
+    try {
+      checkBase("The project brief", s.brief?.version ?? 0, req.baseVersion);
+    } catch (e) {
+      return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+    }
+    const revision = s.room.revision + 1;
+    const brief: Brief = { text: req.text, version: (s.brief?.version ?? 0) + 1, updatedAt: now.toISOString(), updatedBy: author };
+    this.append(s, () => briefEvent(brief, revision), { actorUid: author.memberId, action: "memory.brief", details: { version: brief.version } });
+    s.brief = brief;
+    s.memoryResults.set(key, { fingerprint: fp, result: { brief } });
+    return Promise.resolve({ brief: clone(brief), revision: s.room.revision, duplicate: false });
+  }
+
+  putDecision(roomId: string, author: Author, req: PutDecisionRequest, now: Date): Promise<PutDecisionResponse> {
+    const s = this.state(roomId);
+    const key = requestKey(author.memberId, req.requestId);
+    const fp = decisionFingerprint(req);
+    const prior = s.memoryResults.get(key);
+    if (prior) {
+      if (prior.fingerprint !== fp || !prior.result.decision) return Promise.reject(new RequestIdConflictError());
+      return Promise.resolve({ decision: clone(prior.result.decision), revision: s.room.revision, duplicate: true });
+    }
+    let id: string;
+    let prev: Decision | undefined;
+    if (req.id) {
+      const versions = s.decisions.get(req.id);
+      if (!versions) return Promise.reject(new NotFoundError("decision"));
+      prev = versions[versions.length - 1];
+      try {
+        checkBase(`Decision ${req.id}`, prev!.version, req.baseVersion ?? 0);
+      } catch (e) {
+        return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+      }
+      id = req.id;
+    } else {
+      id = decisionIdFor(s.decisions.size + 1);
+    }
+    const decision = buildDecision(id, prev, req, author, now, s.room.revision + 1);
+    this.append(s, () => decisionEvent(decision, this.newId()), {
+      actorUid: author.memberId,
+      action: prev ? "decision.update" : "decision.create",
+      details: { id, version: decision.version, status: decision.status },
+    });
+    s.decisions.set(id, [...(s.decisions.get(id) ?? []), decision]);
+    s.memoryResults.set(key, { fingerprint: fp, result: { decision } });
+    return Promise.resolve({ decision: clone(decision), revision: s.room.revision, duplicate: false });
+  }
+
+  decisionHistory(roomId: string, id: string) {
+    return Promise.resolve((this.state(roomId).decisions.get(id) ?? []).map(clone));
   }
 
   listEvents(roomId: string, sinceRevision: number, limit: number) {

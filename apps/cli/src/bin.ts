@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
+import { copyFileSync, createWriteStream, existsSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,9 @@ import {
   fetchServerConfig,
   freshIdToken,
   loadPublicFirebase,
+  openDashboard,
+  registerWorkspace,
+  syncWorkspace,
   verifySameServer,
   UserApi,
   daemonStatus,
@@ -200,6 +203,7 @@ program
       await newSession(api, room.roomId, room.name, root);
       await ensureDaemon(home, CLI_ENTRY);
       await waitOnline(server, room.roomId);
+      await registerWorkspace(home, root);
       out(`Room:        ${room.name} (${room.roomId})`);
       out(`Repository:  ${room.repo?.remote ?? "(none)"}`);
       out(`Invite code: ${invite.code}   expires ${invite.expiresAt}, up to ${invite.maxUses} uses`);
@@ -293,6 +297,7 @@ program
       if (!cred || cred.revoked) await newSession(api, res.roomId, res.roomName, root);
       await ensureDaemon(home, CLI_ENTRY);
       await waitOnline(server, res.roomId);
+      await registerWorkspace(home, root);
       out(`Joined ${res.roomName} (${res.roomId}) as ${res.role}${res.alreadyMember ? " (already a member)" : ""}.`);
       if (res.repoCheck === "mismatch_allowed") out("warning: this clone's repository differs from the room's; joined because of --allow-repo-mismatch (recorded in the audit log).");
       out(`Connection: ${await connectionLine(server, res.roomId)}`);
@@ -552,6 +557,7 @@ program
         tunnel = await startTunnel(o.tunnel as TunnelKind, port);
         publicUrl = tunnel.url;
       }
+      await registerWorkspace(home, root, publicUrl);
       const inv = await api.createInvite(roomId, { ttlMinutes: Number(o.ttl), maxUses: Number(o.maxUses) });
       // Google mode: publish this server's public address and the code's hash so teammates can join with just the code.
       let registered = false;
@@ -592,6 +598,7 @@ program
       }
       out("");
       out(`Your connection: ${await connectionLine(localUrl, roomId)}`);
+      out("Dashboard: run  hivelink dashboard  in another window (this computer only).");
       out("Keep this window open and the laptop awake. Ctrl+C stops the server" + (tunnel ? " and the tunnel" : "") + "; room data stays on this laptop.");
       await new Promise<void>((resolveStop) => {
         const stop = () => {
@@ -606,6 +613,58 @@ program
         tunnel?.child.on("exit", () => out("warning: the tunnel stopped; teammates cannot reach you until you restart hivelink host."));
       });
       out("Host server stopped.");
+    }),
+  );
+
+program
+  .command("dashboard")
+  .description("Open the local HiveLink dashboard (only reachable from this computer)")
+  .option("--port <n>", "preferred local port", "4780")
+  .option("--no-browser", "print the sign-in link instead of opening the browser")
+  .action((o: { port: string; browser: boolean }) =>
+    run(async () => {
+      const p = findProjectConfig(process.cwd());
+      await ensureDaemon(home, CLI_ENTRY);
+      if (p) await registerWorkspace(home, p.root);
+      const d = await openDashboard(home, Number(o.port));
+      out(`Dashboard: ${d.url}  (this computer only)`);
+      out(`Sign-in link (one use, valid 2 minutes): ${d.loginUrl}`);
+      if (o.browser) openBrowser(d.loginUrl);
+      out("Closing the browser does not disconnect your agents; the daemon keeps running.");
+    }),
+  );
+
+program
+  .command("sync")
+  .description("Fetch the latest shared memory now and rewrite .hivelink/memory.hive")
+  .action(() =>
+    run(async () => {
+      const { root } = requireProject();
+      await ensureDaemon(home, CLI_ENTRY);
+      await registerWorkspace(home, root);
+      const r = await syncWorkspace(home, root);
+      out(`Connection: ${r.connection}. Memory revision ${r.memoryRevision ?? "unknown"}, ${r.decisions} decision(s), last sync ${r.lastSync ?? "never"}.`);
+      for (const f of r.files) out(`Wrote ${f}`);
+      if (r.connection !== "online") out("warning: not connected; the snapshot is marked stale.");
+    }),
+  );
+
+const memory = program.command("memory").description("Shared project memory");
+memory
+  .command("export")
+  .description("Export a sanitized copy of memory.hive (no credentials) to share or commit")
+  .option("--out <file>", "output file", "memory.hive")
+  .action((o: { out: string }) =>
+    run(async () => {
+      const { root } = requireProject();
+      await ensureDaemon(home, CLI_ENTRY);
+      await registerWorkspace(home, root);
+      await syncWorkspace(home, root);
+      const src = join(root, ".hivelink", "memory.hive");
+      if (!existsSync(src)) throw new HiveLinkError("NOT_FOUND", "No shared memory synced yet.");
+      const dest = resolve(process.cwd(), o.out);
+      copyFileSync(src, dest);
+      out(`Exported shared memory to ${dest} (generated snapshot; it contains no credentials).`);
     }),
   );
 

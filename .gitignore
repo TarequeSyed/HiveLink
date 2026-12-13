@@ -13,3 +13,7 @@ firestore-debug.log
 database-debug.log
 ui-debug.log
 .firebase/
+# Next.js dashboard build output
+apps/dashboard/.next/
+apps/dashboard/out/
+apps/dashboard/next-env.d.ts
