@@ -43,11 +43,21 @@ export function copyPluginDirectly(pluginsDir: string, source = pluginDir()): { 
   try {
     mkdirSync(pluginsDir, { recursive: true });
     for (const name of readdirSync(pluginsDir)) {
-      if (name.startsWith(".install-")) rmSync(join(pluginsDir, name), { recursive: true, force: true });
+      if (!name.startsWith(".install-")) continue;
+      try {
+        rmSync(join(pluginsDir, name), { recursive: true, force: true });
+      } catch {
+        /* leftover from a failed install that Antigravity still holds; harmless */
+      }
     }
     const target = join(pluginsDir, "hivelink");
-    rmSync(target, { recursive: true, force: true });
-    cpSync(source, target, { recursive: true });
+    try {
+      rmSync(target, { recursive: true, force: true });
+    } catch {
+      // Antigravity holds the folder open (EBUSY/EPERM, seen live on Windows). Removing the folder fails,
+      // but overwriting the files inside it works, so update in place.
+    }
+    cpSync(source, target, { recursive: true, force: true });
     return { ok: existsSync(join(target, "plugin.json")) };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
