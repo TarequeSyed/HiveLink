@@ -39,6 +39,16 @@ Later: successor handover and takeover, and the encrypted Firebase backup.
   3. `cloudflared` was not found in a PowerShell window opened before installing it (stale PATH). Documented.
 - Not verified: joining with only the code (the Firestore rules were not yet published in the console, so the registry read was refused); whether the plugin hook injected updates on the friend's laptop.
 
+## Phase 3: Next.js dashboard and shared memory
+
+Status: implemented and tested. The two-laptop live check is pending (owner). Awaiting approval. Details and gate evidence: `docs/phase3.md`. Decisions: `docs/adr/0005-shared-memory-dashboard.md`.
+
+- Versioned brief and decisions with conflict detection, in all three stores. MCP tools: `update_project_brief`, `get_decisions`, and structured `publish_decision`.
+- `.hivelink/memory.hive` snapshot (stale-aware, no credentials). `hivelink sync`, `hivelink memory export`, `hivelink dashboard`.
+- Dashboard (Next.js static export, Tailwind, shadcn style) served by the daemon on loopback: Overview, Memory, Activity; later tabs are labeled as not built yet.
+- Fixed after the 2026-12-12 live test: plugin install fallback when Antigravity locks the folder; the real agy error is shown.
+- Evidence: `npm test` 105 tests, `npm run test:firebase` 31 tests, lint clean, dashboard screenshots in Edge with demo data.
+
 ## Architecture amendments
 
 - Amendment 1: Firebase replaces PostgreSQL and Drizzle (Phase 2).
