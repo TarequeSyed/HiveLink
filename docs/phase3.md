@@ -1,6 +1,6 @@
 # Phase 3: Next.js dashboard and shared memory
 
-Status: implemented and tested. The live check on two real laptops is still to be done by the owner. Awaiting owner approval.
+Status: complete. Live-checked by the owner on their laptop on 2026-12-13 (dashboard, memory, agent decision, memory.hive, offline and reconnect). Awaiting Phase 4 approval.
 
 ## What it does
 
@@ -53,7 +53,7 @@ Ask your agent: `Using the hivelink MCP server, call publish_decision with title
 | Memory survives restart | file store and Firebase store restart tests; daemon restart test | pass |
 | Snapshot never contains credentials | snapshot and export checked against every token and session id | pass |
 | Dashboard starts from the CLI, loopback only; closing the browser leaves the daemon connected | daemon-served dashboard tests (Host, Origin, one-time link, cookie); dashboard runs inside the daemon process | pass |
-| Real state in both dashboards | dashboard API on two simulated machines; screenshots with demo data in Edge | pass (simulated); **two real laptops: pending (owner)** |
+| Real state in both dashboards | dashboard API on two simulated machines; screenshots with demo data in Edge; **owner's live check on their laptop (2026-12-13): dashboard from the CLI, brief and decisions, an Antigravity agent's decision appearing live, memory.hive written, offline and reconnect, all reported working** | pass (single real laptop; a second real laptop's dashboard not checked) |
 
 Counts: `npm test` 13 files, 105 tests. `npm run test:firebase` 3 files, 31 tests. `npm run lint` clean. `npm run build` builds TypeScript and the dashboard.
 

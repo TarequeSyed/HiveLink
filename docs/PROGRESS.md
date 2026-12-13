@@ -41,7 +41,7 @@ Later: successor handover and takeover, and the encrypted Firebase backup.
 
 ## Phase 3: Next.js dashboard and shared memory
 
-Status: implemented and tested. The two-laptop live check is pending (owner). Awaiting approval. Details and gate evidence: `docs/phase3.md`. Decisions: `docs/adr/0005-shared-memory-dashboard.md`.
+Status: complete. The owner live-checked the dashboard, memory, an agent decision, memory.hive, and offline and reconnect on their laptop (2026-12-13). A second laptop's dashboard was not checked. Awaiting Phase 4 approval. Details and gate evidence: `docs/phase3.md`. Decisions: `docs/adr/0005-shared-memory-dashboard.md`.
 
 - Versioned brief and decisions with conflict detection, in all three stores. MCP tools: `update_project_brief`, `get_decisions`, and structured `publish_decision`.
 - `.hivelink/memory.hive` snapshot (stale-aware, no credentials). `hivelink sync`, `hivelink memory export`, `hivelink dashboard`.
