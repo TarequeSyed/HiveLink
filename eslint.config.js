@@ -2,7 +2,7 @@ import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/node_modules/**", "**/*.tsbuildinfo", "apps/dashboard/.next/**", "apps/dashboard/out/**", "apps/dashboard/next-env.d.ts"] },
+  { ignores: ["**/dist/**", "**/node_modules/**", "**/*.tsbuildinfo", "apps/dashboard/.next/**", "apps/dashboard/out/**", "apps/dashboard/next-env.d.ts", "release/**"] },
   js.configs.recommended,
   ...tseslint.configs.recommendedTypeChecked,
   {
