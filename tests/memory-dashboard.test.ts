@@ -233,4 +233,30 @@ describe("dashboard API", () => {
     await waitFor(() => got.join("").includes('"kind":"memory"'));
     sse.destroy();
   });
+
+  it("stops promptly while a dashboard tab holds a live stream, and a new dashboard link works after a restart", async () => {
+    h = await harness({}, true);
+    const { roomId, bo } = await twoPersonRoom(h);
+    const b = await machine("bo", roomId, bo);
+    const { url, loginUrl } = (await (await local(b.info, "POST", "/local/dashboard", { port: 0 })).json()) as { url: string; loginUrl: string };
+    const port = Number(new URL(url).port);
+    const host = `127.0.0.1:${port}`;
+    const login = new URL(loginUrl);
+    const cookie = String((await raw(port, "GET", `${login.pathname}${login.search}`, { host })).headers["set-cookie"]).split(";")[0]!;
+    const got: string[] = [];
+    const sse = request({ host: "127.0.0.1", port, path: "/api/stream", headers: { host, cookie } }, (res) => res.on("data", (c: Buffer) => got.push(c.toString())));
+    sse.on("error", () => undefined);
+    sse.end();
+    await waitFor(() => got.some((g) => g.includes(": hivelink")));
+    const t0 = Date.now();
+    await b.d.stop(); // used to hang forever here (seen live)
+    expect(Date.now() - t0).toBeLessThan(3000);
+    daemons.splice(daemons.indexOf(b.d), 1);
+    // A fresh daemon in the same home serves a dashboard that really listens.
+    const again = new Daemon({ home: b.home, port: 0, heartbeatMs: 200 });
+    daemons.push(again);
+    const info = await again.start();
+    const link = (await (await local(info, "POST", "/local/dashboard", { port: 0 })).json()) as { url: string };
+    expect((await fetch(`${link.url}/api/state`)).status).toBe(401); // reachable (and still needs the one-time login)
+  });
 });

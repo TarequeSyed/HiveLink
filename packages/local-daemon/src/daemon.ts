@@ -401,7 +401,7 @@ export class Daemon {
 
   /** Starts the dashboard (once) and returns its URL and a one-time sign-in link. */
   async openDashboard(port?: number): Promise<{ url: string; loginUrl: string }> {
-    if (!this.dashboard) {
+    if (!this.dashboard?.running) {
       this.dashboard = new DashboardServer(this.backend());
       await this.dashboard.start(port ?? 4780);
       this.log(`dashboard on ${this.dashboard.url}`);
@@ -607,7 +607,9 @@ export class Daemon {
 
   async stop() {
     for (const t of this.snapshotTimers.values()) clearTimeout(t);
-    await this.dashboard?.stop().catch(() => undefined);
+    // Never let the dashboard block shutdown (an open live-update stream once kept it waiting forever).
+    await Promise.race([this.dashboard?.stop().catch(() => undefined), new Promise((r) => setTimeout(r, 2000).unref())]);
+    this.dashboard = undefined;
     for (const c of this.conns.values()) c.stop();
     this.conns.clear();
     clearTimeout(this.saveTimer);

@@ -77,6 +77,7 @@ export class DashboardServer {
   private app: FastifyInstance | undefined;
   private readonly oneTime = new Map<string, number>();
   private readonly sessions = new Set<string>();
+  private readonly streams = new Set<import("node:http").ServerResponse>();
   port = 0;
 
   constructor(
@@ -86,6 +87,11 @@ export class DashboardServer {
 
   get url() {
     return `http://127.0.0.1:${this.port}`;
+  }
+
+  /** True while it is listening. */
+  get running() {
+    return Boolean(this.app?.server.listening);
   }
 
   /** A single-use link valid for two minutes that signs a browser in to this dashboard. */
@@ -186,11 +192,13 @@ export class DashboardServer {
       const res = reply.raw;
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
       res.write(": hivelink\n\n");
+      this.streams.add(res);
       const off = this.backend.onChange((c) => res.write(`data: ${JSON.stringify(c)}\n\n`));
       const ping = setInterval(() => res.write(": ping\n\n"), 20_000);
       req.raw.on("close", () => {
         off();
         clearInterval(ping);
+        this.streams.delete(res);
       });
     });
 
@@ -222,7 +230,13 @@ export class DashboardServer {
   }
 
   async stop() {
-    await this.app?.close();
+    const app = this.app;
     this.app = undefined;
+    if (!app) return;
+    // Live-update streams are hijacked responses that never end on their own; end them so close() can finish.
+    for (const res of this.streams) res.end();
+    this.streams.clear();
+    app.server.closeAllConnections();
+    await app.close();
   }
 }

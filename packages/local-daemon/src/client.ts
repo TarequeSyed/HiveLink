@@ -70,6 +70,16 @@ export async function stopDaemon(home: string): Promise<boolean> {
     await new Promise((r) => setTimeout(r, 150));
     if (!(await daemonHealthy(home))) return true;
   }
+  // It did not exit in time (seen live: a hung shutdown). End that process so a fresh one can start.
+  try {
+    process.kill(info.pid);
+  } catch {
+    /* already gone */
+  }
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 150));
+    if (!(await daemonHealthy(home))) return true;
+  }
   return false;
 }
 
