@@ -94,6 +94,7 @@ describe("MCP clients through local daemons", () => {
       "send_message",
       "submit_task",
       "update_project_brief",
+      "validate_implementation",
     ]);
     for (const t of tools) {
       expect(Object.keys(t.inputSchema.properties ?? {}).filter((p) => /room|user|member|session|token|workspace/i.test(p))).toEqual([]);

@@ -55,6 +55,16 @@ Status: built and tested, awaiting the owner's live check and approval before Ph
 - Only a human leader approves or completes. Agent approval is refused, including from the leader's own agent.
 - 15 new MCP tools, updated agent rules and hook, and real Planning, Tasks and Contracts dashboard tabs.
 - Evidence: `npm test` 127 tests, `npm run test:firebase` 35 tests, lint clean, MCP two-agent demo, and a dashboard Approve click verified in Edge.
+Update 2026-12-13: the owner used the Planning, Tasks and Contracts tabs on their laptop and asked to start Phase 5. Still open: a live check of the new MCP tools in Antigravity. Fixed during the check:
+- the daemon's shutdown hung while a dashboard tab was open;
+- plugin setup failed while Antigravity held the plugin folder open.
+## Phase 5: Contract enforcement
+Status: built and tested, awaiting the owner's review and approval before Phase 6. Details and gate evidence: `docs/phase5.md`. Decisions: `docs/adr/0007-contract-enforcement.md`.
+- `hivelink check` uses the TypeScript compiler on bound code: comments `// @hivelink CON-n@v` or imports of the generated types. It reports exact diagnostics and exits 0, 1 or 2.
+- `--offline` and `--strict` for CI, and the stale snapshot and lock are explicit.
+- `hivelink contracts pull` writes the lock and generated types; `hivelink hooks install` adds a git pre-commit hook. Ajv contract tests.
+- New MCP tool `validate_implementation`. Results are shared with the room. The dashboard shows code checks and "needs revalidation", and the hook adds targeted "action needed" notices.
+- Evidence: `npm test` 158 tests, `npm run test:firebase` 35 tests, lint clean.
 ## Architecture amendments
 
 - Amendment 1: Firebase replaces PostgreSQL and Drizzle (Phase 2).

@@ -30,7 +30,7 @@ export class PlanningError extends Error {
   }
 }
 
-export const emptyPlanning = (): PlanningState => ({ proposals: [], contracts: [], tasks: [], reservations: [], counters: { proposal: 0, contract: 0, task: 0 } });
+export const emptyPlanning = (): PlanningState => ({ proposals: [], contracts: [], tasks: [], reservations: [], checks: [], counters: { proposal: 0, contract: 0, task: 0 } });
 
 const pad = (n: number) => String(n).padStart(3, "0");
 const iso = (d: Date) => d.toISOString();
@@ -151,6 +151,7 @@ export function applyPlanningOp(input: PlanningState, op: PlanningOp, actor: Act
 
 function applyOp(input: PlanningState, op: PlanningOp, actor: Actor, now: Date): OpOutcome {
   const s = structuredClone(input);
+  s.checks ??= []; // plans stored before Phase 5
   s.reservations = s.reservations.filter((r) => Date.parse(r.expiresAt) > now.getTime());
   const at = iso(now);
   const who = actor.author.displayName;
@@ -436,6 +437,19 @@ function applyOp(input: PlanningState, op: PlanningOp, actor: Actor, now: Date):
       s.reservations.push(r);
       return done(`${who} reserved ${op.resource}`, { reservation: r }, { resource: op.resource });
     }
+    // ---- check results (Phase 5) ------------------------------------------
+    case "check.report": {
+      for (const r of op.results) {
+        const [id, vs] = r.contract.split("@") as [string, string];
+        if (!s.contracts.find((c) => c.id === id)?.versions.some((v) => v.version === Number(vs))) fail("INVALID_INPUT", `Unknown contract version ${r.contract}`);
+      }
+      const rec = { by: actor.author, ...(op.component ? { component: op.component } : {}), ...(op.commit ? { commit: op.commit } : {}), summary: op.summary, results: op.results, at };
+      // Keep the latest result per member and component.
+      s.checks = [...s.checks.filter((c) => !(c.by.memberId === actor.author.memberId && (c.component ?? "") === (op.component ?? ""))), rec].slice(-100);
+      const failed = op.results.filter((r) => r.status === "fail").length;
+      return done(`${who} ran hivelink check${op.component ? ` (${op.component})` : ""}: ${op.summary}`, { check: rec }, { failed, contracts: op.results.length });
+    }
+
     case "resource.release": {
       const mine = s.reservations.filter((r) => r.resource === op.resource && (r.by.memberId === actor.author.memberId || (actor.human && actor.role === "leader")));
       if (!mine.length) fail("NOT_FOUND", `No reservation of "${op.resource}" you can release.`);
@@ -449,5 +463,5 @@ function applyOp(input: PlanningState, op: PlanningOp, actor: Actor, now: Date):
 export function planningView(s: PlanningState, now: Date) {
   const tasks = s.tasks.map((t) => ({ ...t, status: effectiveStatus(s, t, now), ...(t.claim && !leaseLive(t, now) ? { claim: undefined } : {}) }));
   const readinessMap = Object.fromEntries(s.tasks.map((t) => [t.id, readiness(s, leaseLive(t, now) ? t : ({ ...t, status: ["claimed", "in_progress", "blocked"].includes(t.status) ? "proposed" : t.status, claim: undefined }), now)]));
-  return { ...s, tasks: tasks.map((t) => { const { claim, ...rest } = t; return claim ? { ...rest, claim } : rest; }), reservations: s.reservations.filter((r) => Date.parse(r.expiresAt) > now.getTime()), readiness: readinessMap };
+  return { ...s, checks: s.checks ?? [], tasks: tasks.map((t) => { const { claim, ...rest } = t; return claim ? { ...rest, claim } : rest; }), reservations: s.reservations.filter((r) => Date.parse(r.expiresAt) > now.getTime()), readiness: readinessMap };
 }

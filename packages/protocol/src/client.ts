@@ -115,6 +115,11 @@ export class HiveLinkClient {
     return PlanningOpResponseSchema.parse(await this.request("POST", "/v1/planning/ops", input));
   }
 
+  /** Local daemon only: runs `hivelink check` in this client's workspace and returns the report. */
+  async localCheck(input: { report?: boolean; strict?: boolean; component?: string } = {}): Promise<Record<string, unknown>> {
+    return (await this.request("POST", "/local/check", input)) as Record<string, unknown>;
+  }
+
   async heartbeat(status?: string): Promise<{ revision: number }> {
     const body = (await this.request("POST", "/v1/heartbeat", status ? { status } : {})) as { revision?: unknown };
     return { revision: typeof body.revision === "number" ? body.revision : 0 };

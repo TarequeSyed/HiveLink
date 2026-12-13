@@ -9,7 +9,7 @@
   "dependencies": {
     "@hivelink/local-daemon": "*",
     "@hivelink/mcp-server": "*",
-    "@hivelink/protocol": "*",
+    "@hivelink/checker": "*", "@hivelink/protocol": "*",
     "@hivelink/server": "*",
     "commander": "^14.0.0"
   }

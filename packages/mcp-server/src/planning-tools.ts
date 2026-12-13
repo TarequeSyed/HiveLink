@@ -17,6 +17,7 @@ import {
 export interface PlanningClient {
   planning(): Promise<PlanningView>;
   planningOp(i: { requestId: string; op: PlanningOpInput }): Promise<PlanningOpResponse>;
+  localCheck(i: { report?: boolean; strict?: boolean; component?: string }): Promise<Record<string, unknown>>;
 }
 
 type Guard = (fn: () => Promise<Record<string, unknown>>) => Promise<CallToolResult>;
@@ -174,6 +175,28 @@ export function registerPlanningTools(server: McpServer, client: PlanningClient,
             };
           });
         return { notice: notice, revision: p.revision, contracts };
+      }),
+  );
+
+  server.registerTool(
+    "validate_implementation",
+    {
+      title: "Check the code against approved contracts",
+      description:
+        "Runs hivelink check in this workspace: the TypeScript compiler compares code bound with a `// @hivelink CON-n@v` comment (or using the generated hivelink.contracts.ts types) " +
+        "with the approved contracts, and reports each mismatch with file, line, expected and found values and a fix. Call it after changing code that crosses a component boundary and before submit_task. " +
+        "Results are shared with the room. 'unverified' means HiveLink could not check something; do not report it as passing.",
+      inputSchema: {
+        component: z.string().min(1).max(60).optional().describe("The component this workspace implements, e.g. api or web"),
+        strict: z.boolean().optional().describe("Also fail on warnings and unverified checks"),
+      },
+      annotations: { readOnlyHint: false },
+    },
+    (a) =>
+      guarded(async () => {
+        const r = await client.localCheck({ ...(a.component ? { component: a.component } : {}), ...(a.strict ? { strict: true } : {}) });
+        const diagnostics = (Array.isArray(r["diagnostics"]) ? (r["diagnostics"] as Record<string, unknown>[]) : []).filter((d) => d["severity"] !== "note").slice(0, 30);
+        return { ok: r["ok"], exitCode: r["exitCode"], summary: r["summary"], source: r["source"], contracts: r["contracts"], diagnostics, reported: r["reported"] };
       }),
   );
 

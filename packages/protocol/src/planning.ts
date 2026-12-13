@@ -112,11 +112,31 @@ export type Task = z.infer<typeof TaskSchema>;
 export const ReservationSchema = z.object({ resource: z.string(), by: AuthorSchema, taskId: z.string().optional(), expiresAt: z.string(), at: z.string() });
 export type Reservation = z.infer<typeof ReservationSchema>;
 
+/** Phase 5: the latest `hivelink check` result per member and component. */
+export const CheckResultSchema = z.object({
+  contract: ContractRefSchema,
+  status: z.enum(["pass", "fail", "unverified"]),
+  errors: z.number().int().nonnegative(),
+  warnings: z.number().int().nonnegative(),
+});
+export type CheckResult = z.infer<typeof CheckResultSchema>;
+export const CheckRecordSchema = z.object({
+  by: AuthorSchema,
+  component: z.string().optional(),
+  commit: z.string().optional(),
+  summary: z.string(),
+  results: z.array(CheckResultSchema),
+  at: z.string(),
+});
+export type CheckRecord = z.infer<typeof CheckRecordSchema>;
+
 export const PlanningStateSchema = z.object({
   proposals: z.array(ProposalSchema),
   contracts: z.array(ContractSchema),
   tasks: z.array(TaskSchema),
   reservations: z.array(ReservationSchema),
+  /** Added in Phase 5; absent in older stored plans. */
+  checks: z.array(CheckRecordSchema).default([]),
   counters: z.object({ proposal: z.number().int(), contract: z.number().int(), task: z.number().int() }),
 });
 export type PlanningState = z.infer<typeof PlanningStateSchema>;
@@ -184,6 +204,14 @@ export const PlanningOpSchema = z.discriminatedUnion("op", [
 
   z.object({ op: z.literal("resource.reserve"), resource: z.string().trim().min(1).max(200), minutes: z.number().int().min(1).max(PLANNING_LIMITS.reservationMinutesMax).default(60), taskId: TaskIdSchema.optional() }),
   z.object({ op: z.literal("resource.release"), resource: z.string().trim().min(1).max(200) }),
+
+  z.object({
+    op: z.literal("check.report"),
+    component: z.string().trim().min(1).max(60).optional(),
+    commit: z.string().regex(/^[0-9a-f]{7,40}$/).optional(),
+    summary: z.string().trim().min(1).max(300),
+    results: z.array(CheckResultSchema).max(50),
+  }),
 ]);
 export type PlanningOp = z.infer<typeof PlanningOpSchema>;
 export type PlanningOpInput = z.input<typeof PlanningOpSchema>;

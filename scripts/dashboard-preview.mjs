@@ -94,6 +94,9 @@ await plan(A, { op: "task.submit", taskId: "TASK-001", evidence: ["docs/rubric.m
 await plan(B, { op: "task.claim", taskId: "TASK-002" });
 await plan(B, { op: "task.progress", taskId: "TASK-002", status: "in_progress", note: "Route and validation done, wiring the DB query." });
 await plan(B, { op: "resource.reserve", resource: "src/api/users", taskId: "TASK-002", minutes: 90 });
+// Phase 5: check results as hivelink check / validate_implementation would report them.
+await plan(B, { op: "check.report", component: "api", commit: "3f9c2a1d8e7b6a5c4d3e2f1a0b9c8d7e6f5a4b3c", summary: "pass: 0 error(s), 1 warning(s), 0 unverified", results: [{ contract: "CON-001@1", status: "pass", errors: 0, warnings: 1 }] });
+await plan(A, { op: "check.report", component: "web", summary: "FAIL: 1 error(s), 0 warning(s), 0 unverified", results: [{ contract: "CON-001@1", status: "fail", errors: 1, warnings: 0 }] });
 // Ada's person sign-in on her machine, so dashboard decisions are made as a human (the test verifier's token).
 new CredentialStore(join(dir, "ada-home")).setProfile(url, { kind: "firebase", uid: "ada", displayName: "Ada", refreshToken: "preview", idToken: TestIdentityVerifier.token("ada", "Ada"), idTokenExpiresAt: Date.now() + 86_400_000, authBase: "preview", apiKey: "preview" });
 

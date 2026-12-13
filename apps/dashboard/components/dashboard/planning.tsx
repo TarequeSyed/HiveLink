@@ -526,6 +526,8 @@ function ContractDetail({ c, plan, room, reload, isLeader }: { c: Contract; plan
           </div>
         )}
 
+        <ChecksSection c={c} plan={plan} now={now} />
+
         <div className="border-t border-line pt-4"><Reviews reviews={v.reviews} now={now} /></div>
         {v.decision && (
           <p className={cn("border-l-2 pl-3 text-[13px]", v.decision.outcome === "approved" ? "border-honey" : "border-danger")}>
@@ -544,6 +546,38 @@ function ContractDetail({ c, plan, room, reload, isLeader }: { c: Contract; plan
         {op.error && <ErrorLine msg={op.error.msg} />}
       </CardBody>
     </Card>
+  );
+}
+
+/** Latest `hivelink check` results that cover this contract, per teammate and component. */
+function ChecksSection({ c, plan, now }: { c: Contract; plan: Planning; now: number }) {
+  const approved = [...c.versions].reverse().find((v) => v.status === "approved");
+  const rows = (plan.checks ?? []).flatMap((rec) => rec.results.filter((r) => r.contract.startsWith(`${c.id}@`)).map((r) => ({ rec, r })));
+  return (
+    <div>
+      <p className="mb-2 text-[11px] font-medium uppercase tracking-[0.1em] text-muted">Code checks (hivelink check)</p>
+      {rows.length === 0 ? (
+        <p className="text-[12.5px] text-faint">No one has checked code against {c.id} yet. Agents call validate_implementation; people run hivelink check.</p>
+      ) : (
+        <ul className="grid gap-1.5">
+          {rows.map(({ rec, r }) => {
+            const stale = approved !== undefined && r.contract !== `${c.id}@${approved.version}`;
+            const tone = stale ? "violet" : r.status === "pass" ? "honey" : r.status === "fail" ? "danger" : "muted";
+            const label = stale ? "needs revalidation" : r.status === "pass" ? "passed" : r.status === "fail" ? `failed (${r.errors})` : "not verified";
+            return (
+              <li key={`${rec.by.memberId}-${rec.component ?? ""}-${r.contract}`} className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                <Badge tone={tone}>{label}</Badge>
+                <span className="text-ink-2">{rec.by.displayName}{rec.component ? ` · ${rec.component}` : ""}</span>
+                <span className="font-mono text-[11px] text-violet">{r.contract}</span>
+                {rec.commit && <span className="font-mono text-[11px] text-faint">{rec.commit.slice(0, 7)}</span>}
+                <span className="text-[11px] text-faint">{relativeTime(rec.at, now)}</span>
+                {stale && <span className="text-[11px] text-faint">checked against an older version than {c.id}@{approved.version}</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 }
 

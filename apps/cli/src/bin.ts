@@ -38,6 +38,8 @@ import {
   writeJsonAtomic,
   writeProjectConfig,
 } from "@hivelink/local-daemon";
+import { LOCK_FILE, TYPES_FILE } from "@hivelink/checker";
+import { checkCommand, installHook, pullContracts, removeHook, type CheckCliOptions } from "./check.js";
 import { setupAntigravity } from "./setup.js";
 import { startTunnel, type Tunnel, type TunnelKind } from "./tunnel.js";
 
@@ -665,6 +667,60 @@ memory
       const dest = resolve(process.cwd(), o.out);
       copyFileSync(src, dest);
       out(`Exported shared memory to ${dest} (generated snapshot; it contains no credentials).`);
+    }),
+  );
+
+program
+  .command("check")
+  .description("Check this repository's code against the room's approved contracts. Exit code: 0 pass, 1 violations, 2 could not check")
+  .option("--json", "print the full report as JSON")
+  .option("--offline", `check against the committed ${LOCK_FILE} only (for CI)`)
+  .option("--strict", "also fail on warnings, unverified checks and stale snapshots")
+  .option("--no-report", "do not post the result to the room")
+  .option("--component <name>", "component this checkout implements (shown with the result, e.g. api or web)")
+  .option("--verbose", "also show notes (for example contracts with no bound code)")
+  .option("--hook", "concise mode for the git pre-commit hook (never posts to the room)")
+  .action(async (o: CheckCliOptions) => {
+    process.exitCode = await checkCommand(process.cwd(), creds, o, out, (s) => void process.stderr.write(s + "\n"));
+  });
+
+const contracts = program.command("contracts").description("Approved contracts for this repository");
+contracts
+  .command("pull")
+  .description(`Write ${LOCK_FILE} (snapshot for CI and offline checks) and ${TYPES_FILE} (the agreed TypeScript types). Commit both.`)
+  .action(() =>
+    run(async () => {
+      const r = await pullContracts(process.cwd(), creds);
+      out(`Wrote ${r.lockPath}`);
+      out(`Wrote ${r.typesPath}`);
+      out(r.refs.length ? `Approved: ${r.refs.join(", ")}` : "The room has no approved contracts yet.");
+      for (const a of r.changed.added) out(`  + ${a}`);
+      for (const u of r.changed.updated) out(`  ~ ${u}  (code bound to the old version will fail hivelink check until updated)`);
+      for (const x of r.changed.removed) out(`  - ${x}`);
+      out(`Import the agreed types from ./${TYPES_FILE.replace(/\.ts$/, ".js")} instead of re-declaring them, and commit both files.`);
+    }),
+  );
+
+const hooks = program.command("hooks").description("Local Git hooks");
+hooks
+  .command("install")
+  .description("Install a pre-commit hook that runs hivelink check (bypassable with --no-verify; use CI to enforce)")
+  .option("--force", "replace an existing pre-commit hook (it is backed up)")
+  .action((o: { force?: boolean }) =>
+    run(() => {
+      const r = installHook(process.cwd(), CLI_ENTRY, Boolean(o.force));
+      out(`Installed ${r.path}`);
+      if (r.backup) out(`Previous hook saved as ${r.backup} (restored by: hivelink hooks remove).`);
+      out("Commits now run hivelink check. Bypass once with git commit --no-verify; enforce on merges with CI: hivelink check --offline --strict");
+    }),
+  );
+hooks
+  .command("remove")
+  .description("Remove the HiveLink pre-commit hook")
+  .action(() =>
+    run(() => {
+      const r = removeHook(process.cwd());
+      out(r.removed ? `Removed the HiveLink pre-commit hook${r.restored ? " and restored the previous one" : ""}.` : "No HiveLink pre-commit hook installed.");
     }),
   );
 

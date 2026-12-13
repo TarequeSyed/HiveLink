@@ -1,9 +1,9 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z, ZodError } from "zod";
-import { HiveLinkError, joinLink, MemoryStateSchema, type ErrorBody, type ErrorCode, type Item, type StreamEvent } from "@hivelink/protocol";
+import { HiveLinkError, joinLink, MemoryStateSchema, type ErrorBody, type ErrorCode, type Item, type PlanningView, type StreamEvent } from "@hivelink/protocol";
 import { UserApi } from "./api.js";
 import { DashboardError, DashboardServer, type DashboardBackend } from "./dashboard-server.js";
 import { renderSnapshot, writeSnapshot, type CachedMemory } from "./memory-cache.js";
@@ -424,6 +424,37 @@ export class Daemon {
     return { key, cred, conn: this.conns.get(key) };
   }
 
+  /** Runs the contract check for a workspace (checker loaded on first use; it pulls in TypeScript). */
+  private async runWorkspaceCheck(workspace: string, cred: SessionCred, o: { report: boolean; strict: boolean; component?: string | undefined }) {
+    const checker = await import("@hivelink/checker");
+    const root = findProjectConfig(workspace)!.root;
+    let lock: Awaited<ReturnType<typeof checker.readLock>>;
+    try {
+      lock = checker.readLock(root);
+    } catch (e) {
+      throw new LocalError("INVALID_INPUT", e instanceof Error ? e.message : String(e));
+    }
+    const res = await this.forward(cred, "GET", "/v1/planning");
+    const live = res.status === 200 ? checker.fromPlanning(res.body as PlanningView, cred.roomId) : undefined;
+    const liveError = live ? undefined : ((res.body as ErrorBody | undefined)?.message ?? `HTTP ${res.status}`);
+    const contracts = live ?? lock;
+    if (!contracts) throw new LocalError("OFFLINE", `Cannot check: the room is unreachable (${liveError}) and there is no ${checker.LOCK_FILE}.`);
+    const report = checker.runCheck({ root, contracts, lock: live ? lock : undefined, liveError, strict: o.strict });
+    let reported = false;
+    if (o.report && live) {
+      const op = checker.checkReportOp(report, root, o.component);
+      if (op) reported = (await this.forward(cred, "POST", "/v1/planning/ops", { requestId: `check-${randomUUID()}`, op })).status < 300;
+    }
+    return { ...report, diagnostics: report.diagnostics.slice(0, 100), truncated: report.diagnostics.length > 100, reported };
+  }
+
+  /** Contract ids this workspace builds on: from its committed lock, if any. */
+  private boundContracts(workspace: string | undefined): Map<string, string> {
+    const root = workspace ? findProjectConfig(workspace)?.root : undefined;
+    const lock = root ? (readJson(join(root, "hivelink.contracts.json")) as { contracts?: { id: string; ref: string }[] } | undefined) : undefined;
+    return new Map((lock?.contracts ?? []).map((c) => [c.id, c.ref]));
+  }
+
   private async updates(workspace: string | undefined, conversation: string, limit: number) {
     const { key, cred, conn } = this.resolve(workspace);
     const ckey = `${key}|${conversation}`;
@@ -453,6 +484,7 @@ export class Daemon {
       next = hasMore ? (page[page.length - 1]?.revision ?? cursor) : Math.max(cursor, body.revision ?? cursor);
       items = page.filter(notOwn);
     }
+    const bound = this.boundContracts(workspace);
     // Planning changes by others (proposals, contracts, tasks) since the cursor, as one-line summaries.
     // Best effort from the recent-event cache; agents get full state from the planning tools.
     const planning =
@@ -461,7 +493,16 @@ export class Daemon {
         : (conn?.events ?? [])
             .filter((e) => e.type === "planning" && e.revision > cursor && e.revision <= next && e.actorSessionId !== cred.sessionId)
             .slice(-limit)
-            .map((e) => ({ revision: e.revision, summary: String(e.data["summary"] ?? e.data["op"] ?? "planning change") }));
+            .map((e) => {
+              const entry: { revision: number; summary: string; action?: string } = { revision: e.revision, summary: String(e.data["summary"] ?? e.data["op"] ?? "planning change") };
+              // Targeted notice: a new approved version of a contract this workspace builds on.
+              if (e.data["op"] === "contract.decide" && e.data["outcome"] === "approved") {
+                const id = String(e.data["id"]);
+                const mine = bound.get(id);
+                if (mine && mine !== `${id}@${String(e.data["version"])}`) entry.action = `${id} is now v${String(e.data["version"])}; this workspace builds on ${mine}. Run hivelink contracts pull, update the code, then call validate_implementation.`;
+              }
+              return entry;
+            });
     this.state.cursors[ckey] = { rev: next, at: Date.now() };
     this.scheduleSave();
     return {
@@ -554,6 +595,14 @@ export class Daemon {
     app.get("/v1/memory/decisions/:id", proxy);
     app.get("/v1/planning", proxy);
     app.post("/v1/planning/ops", proxy);
+    // Agents (validate_implementation): run hivelink check in the workspace and post the result to the room.
+    app.post("/local/check", async (req) => {
+      const ws = req.headers[WORKSPACE_HEADER];
+      const workspace = Array.isArray(ws) ? ws[0] : ws;
+      const { cred } = this.resolve(workspace);
+      const b = z.object({ report: z.boolean().default(true), strict: z.boolean().default(false), component: z.string().min(1).max(60).optional() }).parse(req.body ?? {});
+      return this.runWorkspaceCheck(workspace!, cred, b);
+    });
 
     // CLI: tell the daemon about a project folder (and, on the host, its public URL).
     app.post("/local/register", (req) => {
