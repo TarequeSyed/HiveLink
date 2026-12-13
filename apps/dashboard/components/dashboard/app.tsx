@@ -9,7 +9,7 @@ import { api, ApiError, useLiveChanges, useNow, useResource, type Activity, type
 import { cn, relativeTime } from "@/lib/utils";
 import { ActivityTab } from "./activity";
 import { CONNECTION, ConnectionPill, CountUp, HiveMark } from "./bits";
-import { LOCKED, LockedTab } from "./locked";
+import { IntegrationTab } from "./integration";
 import { Empty, MemoryTab } from "./memory";
 import { OverviewView } from "./overview";
 import { ContractsTab, PlanningTab, TasksTab } from "./planning";
@@ -21,7 +21,7 @@ const NAV: { id: string; label: string; icon: ReactNode; locked?: string }[] = [
   { id: "planning", label: "Planning", icon: <Users /> },
   { id: "tasks", label: "Tasks", icon: <ClipboardList /> },
   { id: "contracts", label: "Contracts", icon: <FileCode2 /> },
-  { id: "integration", label: "Integration", icon: <GitMerge />, locked: "P6" },
+  { id: "integration", label: "Integration", icon: <GitMerge /> },
 ];
 const TABS = new Set(NAV.map((n) => n.id));
 
@@ -94,7 +94,7 @@ export function DashboardApp() {
                   {tab === "planning" && <PlanningTab room={room} plan={plan.data} reload={plan.reload} isLeader={isLeader} error={plan.error} />}
                   {tab === "tasks" && <TasksTab room={room} plan={plan.data} reload={plan.reload} isLeader={isLeader} error={plan.error} />}
                   {tab === "contracts" && <ContractsTab room={room} plan={plan.data} reload={plan.reload} isLeader={isLeader} error={plan.error} />}
-                  {LOCKED[tab] && <LockedTab tab={tab} />}
+                  {tab === "integration" && <IntegrationTab plan={plan.data} error={plan.error} />}
                 </motion.div>
               </AnimatePresence>
             </>
@@ -145,9 +145,8 @@ function Sidebar({ tab, go, rooms, room, onRoom, live }: { tab: string; go: (t: 
       )}
 
       <nav className="mt-6 grid gap-0.5" aria-label="Sections">
-        {NAV.map((n, i) => (
+        {NAV.map((n) => (
           <div key={n.id}>
-            {i === 6 && <p className="mb-1.5 mt-4 px-3 text-[10.5px] font-medium uppercase tracking-[0.14em] text-faint">Coming next</p>}
             <button onClick={() => go(n.id)} aria-current={tab === n.id ? "page" : undefined} className={cn("relative flex w-full items-center gap-3 rounded-xl px-3 py-2 text-[13.5px] font-medium transition-colors [&_svg]:size-4", tab === n.id ? "text-ink" : n.locked ? "text-faint hover:text-muted" : "text-muted hover:text-ink")}>
               {tab === n.id && <motion.span layoutId="nav-pill" className="absolute inset-0 rounded-xl border border-honey/30 bg-gradient-to-r from-honey/15 to-transparent" transition={{ type: "spring", stiffness: 380, damping: 32 }} />}
               <span className={cn("relative", tab === n.id && "text-honey")}>{n.icon}</span>

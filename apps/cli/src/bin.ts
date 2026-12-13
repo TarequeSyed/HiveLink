@@ -38,8 +38,13 @@ import {
   writeJsonAtomic,
   writeProjectConfig,
 } from "@hivelink/local-daemon";
-import { LOCK_FILE, TYPES_FILE } from "@hivelink/checker";
-import { checkCommand, installHook, pullContracts, removeHook, type CheckCliOptions } from "./check.js";
+import type { CheckCliOptions } from "./check.js";
+import type { IntegrateCliOptions } from "./integrate.js";
+// Loaded on demand: these pull in the TypeScript compiler, which would slow every command.
+const checkMod = () => import("./check.js");
+const integrateMod = () => import("./integrate.js");
+const LOCK_FILE = "hivelink.contracts.json";
+const TYPES_FILE = "hivelink.contracts.ts";
 import { setupAntigravity } from "./setup.js";
 import { startTunnel, type Tunnel, type TunnelKind } from "./tunnel.js";
 
@@ -681,7 +686,7 @@ program
   .option("--verbose", "also show notes (for example contracts with no bound code)")
   .option("--hook", "concise mode for the git pre-commit hook (never posts to the room)")
   .action(async (o: CheckCliOptions) => {
-    process.exitCode = await checkCommand(process.cwd(), creds, o, out, (s) => void process.stderr.write(s + "\n"));
+    process.exitCode = await (await checkMod()).checkCommand(process.cwd(), creds, o, out, (s) => void process.stderr.write(s + "\n"));
   });
 
 const contracts = program.command("contracts").description("Approved contracts for this repository");
@@ -690,7 +695,7 @@ contracts
   .description(`Write ${LOCK_FILE} (snapshot for CI and offline checks) and ${TYPES_FILE} (the agreed TypeScript types). Commit both.`)
   .action(() =>
     run(async () => {
-      const r = await pullContracts(process.cwd(), creds);
+      const r = await (await checkMod()).pullContracts(process.cwd(), creds);
       out(`Wrote ${r.lockPath}`);
       out(`Wrote ${r.typesPath}`);
       out(r.refs.length ? `Approved: ${r.refs.join(", ")}` : "The room has no approved contracts yet.");
@@ -707,8 +712,8 @@ hooks
   .description("Install a pre-commit hook that runs hivelink check (bypassable with --no-verify; use CI to enforce)")
   .option("--force", "replace an existing pre-commit hook (it is backed up)")
   .action((o: { force?: boolean }) =>
-    run(() => {
-      const r = installHook(process.cwd(), CLI_ENTRY, Boolean(o.force));
+    run(async () => {
+      const r = (await checkMod()).installHook(process.cwd(), CLI_ENTRY, Boolean(o.force));
       out(`Installed ${r.path}`);
       if (r.backup) out(`Previous hook saved as ${r.backup} (restored by: hivelink hooks remove).`);
       out("Commits now run hivelink check. Bypass once with git commit --no-verify; enforce on merges with CI: hivelink check --offline --strict");
@@ -718,9 +723,53 @@ hooks
   .command("remove")
   .description("Remove the HiveLink pre-commit hook")
   .action(() =>
-    run(() => {
-      const r = removeHook(process.cwd());
+    run(async () => {
+      const r = (await checkMod()).removeHook(process.cwd());
       out(r.removed ? `Removed the HiveLink pre-commit hook${r.restored ? " and restored the previous one" : ""}.` : "No HiveLink pre-commit hook installed.");
+    }),
+  );
+
+const collect = (v: string, prev: string[] = []) => [...prev, v];
+program
+  .command("integrate [branches...]")
+  .description("Merge selected branches onto a base in a disposable worktree and check that they fit together. Never changes your branches or working tree. Exit: 0 pass, 1 fail or conflict, 2 could not run")
+  .option("--base <ref>", "base to integrate onto", "main")
+  .option("--task <id>", "integrate the branch reported for this task (repeatable)", collect)
+  .option("--run <command>", "build/test command to run on the merged code (repeatable; needs --allow-run)", collect)
+  .option("--allow-run", "consent to running the repository's code (with your permissions; not a sandbox)")
+  .option("--timeout <seconds>", "time limit per command", "600")
+  .option("--keep", "keep the disposable worktree for inspection")
+  .option("--json", "print the full result as JSON")
+  .option("--no-report", "do not share the result with the room")
+  .action((refs: string[], o: IntegrateCliOptions) =>
+    run(async () => {
+      process.exitCode = await (await integrateMod()).integrateCommand(process.cwd(), creds, refs, o, out);
+    }),
+  );
+
+const branchCmd = program.command("branch").description("Branch tracking");
+branchCmd
+  .command("report")
+  .description("Tell the room which branch and commit this checkout is on (and the task it implements)")
+  .option("--task <id>", "task this branch implements")
+  .option("--component <name>", "component, e.g. api or web")
+  .action((o: { task?: string; component?: string }) =>
+    run(async () => {
+      const info = await (await integrateMod()).branchReport(process.cwd(), creds, o);
+      out(`Reported ${info.branch} @ ${info.commit.slice(0, 12)}${o.task ? ` for ${o.task}` : ""} (${info.pushed ? "pushed" : "not pushed yet: teammates cannot integrate it until you git push"}).`);
+    }),
+  );
+
+program
+  .command("ci")
+  .argument("<action>", "init")
+  .description("Write an optional GitHub Actions workflow (read-only permissions) that runs the type check and hivelink check")
+  .option("--force", "replace an existing workflow file")
+  .action((action: string, o: { force?: boolean }) =>
+    run(async () => {
+      if (action !== "init") throw new HiveLinkError("INVALID_INPUT", "Usage: hivelink ci init");
+      const root = (await gitTopLevel(process.cwd())) ?? process.cwd();
+      out(`Wrote ${(await integrateMod()).ciInit(root, Boolean(o.force))}. Review and commit it. It needs no secrets. Make it required in branch protection only if you choose to.`);
     }),
   );
 

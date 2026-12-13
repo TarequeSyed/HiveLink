@@ -97,6 +97,24 @@ await plan(B, { op: "resource.reserve", resource: "src/api/users", taskId: "TASK
 // Phase 5: check results as hivelink check / validate_implementation would report them.
 await plan(B, { op: "check.report", component: "api", commit: "3f9c2a1d8e7b6a5c4d3e2f1a0b9c8d7e6f5a4b3c", summary: "pass: 0 error(s), 1 warning(s), 0 unverified", results: [{ contract: "CON-001@1", status: "pass", errors: 0, warnings: 1 }] });
 await plan(A, { op: "check.report", component: "web", summary: "FAIL: 1 error(s), 0 warning(s), 0 unverified", results: [{ contract: "CON-001@1", status: "fail", errors: 1, warnings: 0 }] });
+// Phase 6 (demo data): branch reports and integration runs as hivelink branch report / integrate would post them.
+const sha = (c) => c.repeat(40).slice(0, 40);
+await plan(B, { op: "branch.report", branch: "feat/users-api", commit: sha("b7e1"), taskId: "TASK-002", component: "api", pushed: true, validation: { kind: "tests", status: "pass", summary: "vitest: 18 passed" } });
+await plan(A, { op: "branch.report", branch: "feat/profile-page", commit: sha("a3c9"), taskId: "TASK-003", component: "web", pushed: false });
+const steps = (merge, tc, cc) => [
+  { name: "resolve commits", status: "pass", ms: 120 },
+  { name: "create disposable worktree", status: "pass", ms: 340 },
+  { name: "typecheck base and each branch alone", status: "pass", ms: 4100 },
+  { name: "merge (textual)", status: merge, ms: 210 },
+  { name: "typecheck merged result", status: tc, ms: tc === "skipped" ? 0 : 1800, ...(tc === "skipped" ? { detail: "not run: the merge has textual conflicts" } : {}) },
+  { name: "contract check", status: cc, ms: cc === "skipped" ? 0 : 1500 },
+  { name: "cleanup", status: "pass", ms: 260 },
+];
+const run = (id, status, branches, findings, summary, merge = "pass", tc = "pass", cc = "pass") =>
+  plan(A, { op: "integration.report", runId: id, status, base: { ref: "main", sha: sha("9d0f") }, branches, ...(merge === "pass" ? { mergedSha: sha("e5a2") } : {}), userTreeUnchanged: true, steps: steps(merge, tc, cc), findings, summary });
+await run("int-demo00pass", "pass", [{ ref: "feat/users-api", sha: sha("b7e1"), taskId: "TASK-002" }, { ref: "feat/login-copy", sha: sha("c4d2") }], [], "2 branch(es) merge cleanly and pass every check");
+await run("int-demo0conflict", "conflict", [{ ref: "feat/users-api", sha: sha("b7e1"), taskId: "TASK-002" }, { ref: "feat/rubric-json", sha: sha("f1a8") }], [{ kind: "textual_conflict", branch: "feat/rubric-json", files: ["src/api/assignments.ts"], message: "Git cannot merge feat/rubric-json into main + feat/users-api: conflicting edits in src/api/assignments.ts. Resolve it in a branch (rebase or merge), then integrate again." }], "textual merge conflict (1 file(s))", "fail", "skipped", "skipped");
+await run("int-demo00mismatch", "fail", [{ ref: "feat/users-api", sha: sha("b7e1"), taskId: "TASK-002" }, { ref: "feat/profile-page", sha: sha("a3c9"), taskId: "TASK-003" }], [{ kind: "integration_type_error", files: ["src/web/profile.tsx"], message: "The branches merge cleanly but do not fit together: 1 type error(s) that none of them has alone. src/web/profile.tsx:14 TS2339: Property 'name' does not exist on type 'User'." }], "merges cleanly but fails: integration type error", "pass", "fail", "pass");
 // Ada's person sign-in on her machine, so dashboard decisions are made as a human (the test verifier's token).
 new CredentialStore(join(dir, "ada-home")).setProfile(url, { kind: "firebase", uid: "ada", displayName: "Ada", refreshToken: "preview", idToken: TestIdentityVerifier.token("ada", "Ada"), idTokenExpiresAt: Date.now() + 86_400_000, authBase: "preview", apiKey: "preview" });
 
@@ -146,6 +164,11 @@ console.log("DASHBOARD_APPROVAL", JSON.stringify({ status: after.status, by: aft
 await page.evaluate(() => (window.location.hash = "tasks"));
 await page.waitForTimeout(900);
 await page.screenshot({ path: join(outDir, "8-tasks-after.png"), fullPage: true });
+await page.evaluate(() => (window.location.hash = "integration"));
+await page.waitForSelector("text=Integration runs", { timeout: 10000 });
+await page.getByRole("button", { name: /merges cleanly but fails/ }).click();
+await page.waitForTimeout(900);
+await page.screenshot({ path: join(outDir, "8b-integration.png"), fullPage: true });
 await page.setViewportSize({ width: 420, height: 900 });
 await page.evaluate(() => (window.location.hash = "overview"));
 await page.waitForTimeout(1500);

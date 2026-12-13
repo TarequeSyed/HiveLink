@@ -130,6 +130,52 @@ export const CheckRecordSchema = z.object({
 });
 export type CheckRecord = z.infer<typeof CheckRecordSchema>;
 
+/** Phase 6: a teammate's branch, its commit and (optionally) the task it implements. */
+export const ValidationSchema = z.object({
+  kind: z.enum(["tests", "build", "lint", "typecheck", "contract", "other"]),
+  status: z.enum(["pass", "fail"]),
+  summary: z.string(),
+});
+export type Validation = z.infer<typeof ValidationSchema>;
+export const BranchRecordSchema = z.object({
+  by: AuthorSchema,
+  branch: z.string(),
+  commit: z.string(),
+  taskId: z.string().optional(),
+  component: z.string().optional(),
+  /** True when the commit is on the branch's upstream, so teammates can fetch it. */
+  pushed: z.boolean(),
+  validations: z.array(ValidationSchema.extend({ at: z.string() })),
+  at: z.string(),
+});
+export type BranchRecord = z.infer<typeof BranchRecordSchema>;
+
+export const IntegrationFindingKindSchema = z.enum([
+  "unreachable_ref",
+  "textual_conflict",
+  "integration_type_error",
+  "branch_type_error",
+  "contract_violation",
+  "command_failed",
+  "cleanup_failed",
+]);
+export type IntegrationFindingKind = z.infer<typeof IntegrationFindingKindSchema>;
+export const IntegrationRecordSchema = z.object({
+  runId: z.string(),
+  by: AuthorSchema,
+  status: z.enum(["pass", "fail", "conflict", "error"]),
+  base: z.object({ ref: z.string(), sha: z.string() }),
+  branches: z.array(z.object({ ref: z.string(), sha: z.string(), taskId: z.string().optional() })),
+  mergedSha: z.string().optional(),
+  /** The runner's working tree, HEAD and branches were compared before and after the run. */
+  userTreeUnchanged: z.boolean().optional(),
+  steps: z.array(z.object({ name: z.string(), status: z.enum(["pass", "fail", "skipped", "error"]), ms: z.number().int().nonnegative(), detail: z.string().optional() })),
+  findings: z.array(z.object({ kind: IntegrationFindingKindSchema, message: z.string(), files: z.array(z.string()).optional(), branch: z.string().optional() })),
+  summary: z.string(),
+  at: z.string(),
+});
+export type IntegrationRecord = z.infer<typeof IntegrationRecordSchema>;
+
 export const PlanningStateSchema = z.object({
   proposals: z.array(ProposalSchema),
   contracts: z.array(ContractSchema),
@@ -137,6 +183,9 @@ export const PlanningStateSchema = z.object({
   reservations: z.array(ReservationSchema),
   /** Added in Phase 5; absent in older stored plans. */
   checks: z.array(CheckRecordSchema).default([]),
+  /** Added in Phase 6. */
+  branches: z.array(BranchRecordSchema).default([]),
+  integrations: z.array(IntegrationRecordSchema).default([]),
   counters: z.object({ proposal: z.number().int(), contract: z.number().int(), task: z.number().int() }),
 });
 export type PlanningState = z.infer<typeof PlanningStateSchema>;
@@ -211,6 +260,28 @@ export const PlanningOpSchema = z.discriminatedUnion("op", [
     commit: z.string().regex(/^[0-9a-f]{7,40}$/).optional(),
     summary: z.string().trim().min(1).max(300),
     results: z.array(CheckResultSchema).max(50),
+  }),
+
+  z.object({
+    op: z.literal("branch.report"),
+    branch: z.string().trim().min(1).max(200),
+    commit: z.string().regex(/^[0-9a-f]{40}$/),
+    taskId: TaskIdSchema.optional(),
+    component: z.string().trim().min(1).max(60).optional(),
+    pushed: z.boolean(),
+    validation: z.object({ kind: ValidationSchema.shape.kind, status: ValidationSchema.shape.status, summary: z.string().trim().min(1).max(500) }).optional(),
+  }),
+  z.object({
+    op: z.literal("integration.report"),
+    runId: z.string().regex(/^int-[A-Za-z0-9_-]{6,40}$/),
+    status: z.enum(["pass", "fail", "conflict", "error"]),
+    base: z.object({ ref: z.string().max(200), sha: z.string().regex(/^[0-9a-f]{40}$/) }),
+    branches: z.array(z.object({ ref: z.string().max(200), sha: z.string().regex(/^[0-9a-f]{40}$|^$/), taskId: TaskIdSchema.optional() })).max(10),
+    mergedSha: z.string().regex(/^[0-9a-f]{40}$/).optional(),
+    userTreeUnchanged: z.boolean(),
+    steps: z.array(z.object({ name: z.string().max(80), status: z.enum(["pass", "fail", "skipped", "error"]), ms: z.number().int().nonnegative(), detail: z.string().max(500).optional() })).max(30),
+    findings: z.array(z.object({ kind: IntegrationFindingKindSchema, message: z.string().max(1000), files: z.array(z.string().max(300)).max(30).optional(), branch: z.string().max(200).optional() })).max(50),
+    summary: z.string().trim().min(1).max(300),
   }),
 ]);
 export type PlanningOp = z.infer<typeof PlanningOpSchema>;

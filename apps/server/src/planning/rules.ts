@@ -30,7 +30,7 @@ export class PlanningError extends Error {
   }
 }
 
-export const emptyPlanning = (): PlanningState => ({ proposals: [], contracts: [], tasks: [], reservations: [], checks: [], counters: { proposal: 0, contract: 0, task: 0 } });
+export const emptyPlanning = (): PlanningState => ({ proposals: [], contracts: [], tasks: [], reservations: [], checks: [], branches: [], integrations: [], counters: { proposal: 0, contract: 0, task: 0 } });
 
 const pad = (n: number) => String(n).padStart(3, "0");
 const iso = (d: Date) => d.toISOString();
@@ -152,6 +152,8 @@ export function applyPlanningOp(input: PlanningState, op: PlanningOp, actor: Act
 function applyOp(input: PlanningState, op: PlanningOp, actor: Actor, now: Date): OpOutcome {
   const s = structuredClone(input);
   s.checks ??= []; // plans stored before Phase 5
+  s.branches ??= []; // ... and before Phase 6
+  s.integrations ??= [];
   s.reservations = s.reservations.filter((r) => Date.parse(r.expiresAt) > now.getTime());
   const at = iso(now);
   const who = actor.author.displayName;
@@ -450,6 +452,34 @@ function applyOp(input: PlanningState, op: PlanningOp, actor: Actor, now: Date):
       return done(`${who} ran hivelink check${op.component ? ` (${op.component})` : ""}: ${op.summary}`, { check: rec }, { failed, contracts: op.results.length });
     }
 
+    // ---- branches and integration runs (Phase 6) ------------------------------
+    case "branch.report": {
+      if (op.taskId) findTask(s, op.taskId);
+      const prev = s.branches.find((b) => b.by.memberId === actor.author.memberId && b.branch === op.branch);
+      // Validations belong to a commit: keep them only while the commit is unchanged.
+      const validations = prev && prev.commit === op.commit ? prev.validations : [];
+      const rec = {
+        by: actor.author,
+        branch: op.branch,
+        commit: op.commit,
+        ...((op.taskId ?? prev?.taskId) ? { taskId: op.taskId ?? prev?.taskId } : {}),
+        ...((op.component ?? prev?.component) ? { component: op.component ?? prev?.component } : {}),
+        pushed: op.pushed,
+        validations: op.validation ? [...validations.filter((v) => v.kind !== op.validation!.kind), { ...op.validation, at }] : validations,
+        at,
+      };
+      s.branches = [...s.branches.filter((b) => b !== prev), rec].slice(-100);
+      const what = op.validation ? `${op.validation.kind} ${op.validation.status}` : op.pushed ? "pushed" : "not pushed yet";
+      return done(`${who} reported branch ${op.branch} @ ${op.commit.slice(0, 7)}${rec.taskId ? ` for ${rec.taskId}` : ""} (${what})`, { branch: rec }, { branch: op.branch, commit: op.commit.slice(0, 12) });
+    }
+    case "integration.report": {
+      if (s.integrations.some((i) => i.runId === op.runId)) fail("CONFLICT", `Integration run ${op.runId} was already reported.`);
+      const rec = { ...op, by: actor.author, at } as PlanningState["integrations"][number] & { op?: string };
+      delete rec.op;
+      s.integrations = [...s.integrations, rec].slice(-20);
+      return done(`${who} ran an integration of ${op.branches.length} branch(es) on ${op.base.ref}: ${op.status.toUpperCase()} (${op.summary})`, { integration: rec }, { runId: op.runId, status: op.status, findings: op.findings.length });
+    }
+
     case "resource.release": {
       const mine = s.reservations.filter((r) => r.resource === op.resource && (r.by.memberId === actor.author.memberId || (actor.human && actor.role === "leader")));
       if (!mine.length) fail("NOT_FOUND", `No reservation of "${op.resource}" you can release.`);
@@ -463,5 +493,5 @@ function applyOp(input: PlanningState, op: PlanningOp, actor: Actor, now: Date):
 export function planningView(s: PlanningState, now: Date) {
   const tasks = s.tasks.map((t) => ({ ...t, status: effectiveStatus(s, t, now), ...(t.claim && !leaseLive(t, now) ? { claim: undefined } : {}) }));
   const readinessMap = Object.fromEntries(s.tasks.map((t) => [t.id, readiness(s, leaseLive(t, now) ? t : ({ ...t, status: ["claimed", "in_progress", "blocked"].includes(t.status) ? "proposed" : t.status, claim: undefined }), now)]));
-  return { ...s, checks: s.checks ?? [], tasks: tasks.map((t) => { const { claim, ...rest } = t; return claim ? { ...rest, claim } : rest; }), reservations: s.reservations.filter((r) => Date.parse(r.expiresAt) > now.getTime()), readiness: readinessMap };
+  return { ...s, checks: s.checks ?? [], branches: s.branches ?? [], integrations: s.integrations ?? [], tasks: tasks.map((t) => { const { claim, ...rest } = t; return claim ? { ...rest, claim } : rest; }), reservations: s.reservations.filter((r) => Date.parse(r.expiresAt) > now.getTime()), readiness: readinessMap };
 }

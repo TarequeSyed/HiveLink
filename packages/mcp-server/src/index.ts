@@ -54,6 +54,7 @@ export function createHiveLinkMcpServer(provider: ClientProvider): McpServer {
     planning: async () => (await get()).planning(),
     planningOp: async (i: Parameters<HiveLinkClient["planningOp"]>[0]) => (await get()).planningOp(i),
     localCheck: async (i: Parameters<HiveLinkClient["localCheck"]>[0]) => (await get()).localCheck(i),
+    localBranchReport: async (i: Parameters<HiveLinkClient["localBranchReport"]>[0]) => (await get()).localBranchReport(i),
   };
   registerPlanningTools(server, client, guarded, DATA_NOTICE);
 

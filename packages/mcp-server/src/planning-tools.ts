@@ -18,6 +18,7 @@ export interface PlanningClient {
   planning(): Promise<PlanningView>;
   planningOp(i: { requestId: string; op: PlanningOpInput }): Promise<PlanningOpResponse>;
   localCheck(i: { report?: boolean; strict?: boolean; component?: string }): Promise<Record<string, unknown>>;
+  localBranchReport(i: { taskId?: string; component?: string; validation?: { kind: string; status: "pass" | "fail"; summary: string } }): Promise<Record<string, unknown>>;
 }
 
 type Guard = (fn: () => Promise<Record<string, unknown>>) => Promise<CallToolResult>;
@@ -197,6 +198,55 @@ export function registerPlanningTools(server: McpServer, client: PlanningClient,
         const r = await client.localCheck({ ...(a.component ? { component: a.component } : {}), ...(a.strict ? { strict: true } : {}) });
         const diagnostics = (Array.isArray(r["diagnostics"]) ? (r["diagnostics"] as Record<string, unknown>[]) : []).filter((d) => d["severity"] !== "note").slice(0, 30);
         return { ok: r["ok"], exitCode: r["exitCode"], summary: r["summary"], source: r["source"], contracts: r["contracts"], diagnostics, reported: r["reported"] };
+      }),
+  );
+
+  server.registerTool(
+    "report_validation_result",
+    {
+      title: "Report branch and validation result",
+      description:
+        "Tells the room which branch and commit this workspace is on (read from Git), the task it implements, and optionally a validation result you actually ran (tests, build, lint, typecheck). " +
+        "Teammates use this to integrate your work. Report only results you observed; if the branch is not pushed, teammates cannot integrate it yet.",
+      inputSchema: {
+        task_id: TaskIdSchema.optional(),
+        component: z.string().min(1).max(60).optional(),
+        kind: z.enum(["tests", "build", "lint", "typecheck", "contract", "other"]).optional(),
+        status: z.enum(["pass", "fail"]).optional(),
+        summary: z.string().min(1).max(500).optional().describe("e.g. 'npm test: 42 passed, 0 failed'"),
+      },
+    },
+    (a) =>
+      guarded(async () => {
+        if ((a.kind || a.status || a.summary) && !(a.kind && a.status && a.summary)) throw new Error("Give kind, status and summary together for a validation result.");
+        return client.localBranchReport({
+          ...(a.task_id ? { taskId: a.task_id } : {}),
+          ...(a.component ? { component: a.component } : {}),
+          ...(a.kind && a.status && a.summary ? { validation: { kind: a.kind, status: a.status, summary: a.summary } } : {}),
+        });
+      }),
+  );
+
+  server.registerTool(
+    "get_integration_status",
+    {
+      title: "Get integration status",
+      description:
+        "Lists teammates' reported branches (commit, task, pushed, validations) and the latest integration runs: which commits were combined, and whether they merged cleanly, " +
+        "conflicted textually, or merged but do not fit together (type or contract mismatch). People run integrations with hivelink integrate.",
+      inputSchema: { task_id: TaskIdSchema.optional() },
+      annotations: { readOnlyHint: true },
+    },
+    ({ task_id }) =>
+      guarded(async () => {
+        const p = await client.planning();
+        const branches = p.branches.filter((b) => !task_id || b.taskId === task_id).map((b) => ({ by: b.by.displayName, branch: b.branch, commit: b.commit, taskId: b.taskId, component: b.component, pushed: b.pushed, validations: b.validations, at: b.at }));
+        const integrations = p.integrations
+          .filter((i) => !task_id || i.branches.some((b) => b.taskId === task_id))
+          .slice(-5)
+          .reverse()
+          .map((i) => ({ runId: i.runId, by: i.by.displayName, status: i.status, summary: i.summary, base: i.base, branches: i.branches, findings: i.findings.slice(0, 10), at: i.at }));
+        return { notice, revision: p.revision, branches, integrations };
       }),
   );
 

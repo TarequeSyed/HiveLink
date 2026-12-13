@@ -120,6 +120,11 @@ export class HiveLinkClient {
     return (await this.request("POST", "/local/check", input)) as Record<string, unknown>;
   }
 
+  /** Local daemon only: reports this workspace's branch and commit (and a validation result) to the room. */
+  async localBranchReport(input: { taskId?: string; component?: string; validation?: { kind: string; status: "pass" | "fail"; summary: string } } = {}): Promise<Record<string, unknown>> {
+    return (await this.request("POST", "/local/branch", input)) as Record<string, unknown>;
+  }
+
   async heartbeat(status?: string): Promise<{ revision: number }> {
     const body = (await this.request("POST", "/v1/heartbeat", status ? { status } : {})) as { revision?: unknown };
     return { revision: typeof body.revision === "number" ? body.revision : 0 };

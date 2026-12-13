@@ -49,7 +49,10 @@ export type TaskStatus = "proposed" | "ready" | "claimed" | "in_progress" | "blo
 export interface Task { id: string; version: number; title: string; description: string; component?: string; scope: string[]; deliverables: string[]; acceptance: string[]; dependsOn: string[]; requiredContracts: string[]; requiredProposals: string[]; planningOnly: boolean; status: TaskStatus; claim?: { by: Author; leaseExpiresAt: string; claimedAt: string }; notes: { by: Author; kind: string; text: string; at: string }[]; evidence: string[]; author: Author; createdAt: string; updatedAt: string }
 export interface Reservation { resource: string; by: Author; taskId?: string; expiresAt: string; at: string }
 export interface CheckRecord { by: Author; component?: string; commit?: string; summary: string; results: { contract: string; status: "pass" | "fail" | "unverified"; errors: number; warnings: number }[]; at: string }
-export interface Planning { revision: number; proposals: Proposal[]; contracts: Contract[]; tasks: Task[]; reservations: Reservation[]; checks: CheckRecord[]; readiness: Record<string, { ready: boolean; missing: string[] }> }
+export interface BranchRecord { by: Author; branch: string; commit: string; taskId?: string; component?: string; pushed: boolean; validations: { kind: string; status: "pass" | "fail"; summary: string; at: string }[]; at: string }
+export type FindingKind = "unreachable_ref" | "textual_conflict" | "integration_type_error" | "branch_type_error" | "contract_violation" | "command_failed" | "cleanup_failed";
+export interface IntegrationRecord { runId: string; by: Author; status: "pass" | "fail" | "conflict" | "error"; base: { ref: string; sha: string }; branches: { ref: string; sha: string; taskId?: string }[]; mergedSha?: string; userTreeUnchanged?: boolean; steps: { name: string; status: "pass" | "fail" | "skipped" | "error"; ms: number; detail?: string }[]; findings: { kind: FindingKind; message: string; files?: string[]; branch?: string }[]; summary: string; at: string }
+export interface Planning { revision: number; branches: BranchRecord[]; integrations: IntegrationRecord[]; proposals: Proposal[]; contracts: Contract[]; tasks: Task[]; reservations: Reservation[]; checks: CheckRecord[]; readiness: Record<string, { ready: boolean; missing: string[] }> }
 
 export class ApiError extends Error {
   constructor(

@@ -65,6 +65,15 @@ Status: built and tested, awaiting the owner's review and approval before Phase 
 - `hivelink contracts pull` writes the lock and generated types; `hivelink hooks install` adds a git pre-commit hook. Ajv contract tests.
 - New MCP tool `validate_implementation`. Results are shared with the room. The dashboard shows code checks and "needs revalidation", and the hook adds targeted "action needed" notices.
 - Evidence: `npm test` 158 tests, `npm run test:firebase` 35 tests, lint clean.
+## Phase 6: Branch-aware integration
+Status: built and tested, awaiting the owner's review and approval before Phase 7. Details and gate evidence: `docs/phase6.md`. Decisions: `docs/adr/0008-integration.md`.
+- Branch tracking: `hivelink branch report`, and the agent tool `report_validation_result` with the validations an agent actually ran.
+- `hivelink integrate` merges exact commits in a disposable worktree on the developer's laptop. Three outcomes are distinguished: a textual conflict; an interface mismatch that appears only when branches are combined; a branch that is broken on its own.
+  - It also runs the contract check and, with `--allow-run`, build or test commands.
+  - It records the SHAs and logs, cleans up, and verifies the developer's tree is unchanged.
+- Integration dashboard tab, the `get_integration_status` MCP tool, and an optional read-only GitHub workflow (`hivelink ci init`).
+- Fixed: the CLI no longer loads TypeScript for every command; the test runner is capped at 2 workers.
+- Evidence: `npm test` 171 tests, `npm run test:firebase` 35 tests (one Phase 2 emulator test failed once under load and passed on rerun), lint clean.
 ## Architecture amendments
 
 - Amendment 1: Firebase replaces PostgreSQL and Drizzle (Phase 2).

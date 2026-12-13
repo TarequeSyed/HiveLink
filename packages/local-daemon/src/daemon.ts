@@ -595,6 +595,28 @@ export class Daemon {
     app.get("/v1/memory/decisions/:id", proxy);
     app.get("/v1/planning", proxy);
     app.post("/v1/planning/ops", proxy);
+    // Agents (report_validation_result): report this workspace's branch, commit and a validation result. Git is only read.
+    app.post("/local/branch", async (req) => {
+      const ws = req.headers[WORKSPACE_HEADER];
+      const workspace = Array.isArray(ws) ? ws[0] : ws;
+      const { cred } = this.resolve(workspace);
+      const b = z
+        .object({
+          taskId: z.string().regex(/^TASK-\d{3,6}$/).optional(),
+          component: z.string().min(1).max(60).optional(),
+          validation: z.object({ kind: z.enum(["tests", "build", "lint", "typecheck", "contract", "other"]), status: z.enum(["pass", "fail"]), summary: z.string().min(1).max(500) }).optional(),
+        })
+        .parse(req.body ?? {});
+      const { branchInfo } = await import("@hivelink/checker");
+      const info = await branchInfo(findProjectConfig(workspace!)!.root);
+      if (!info) throw new LocalError("NOT_FOUND", "This workspace is not a Git repository with commits.");
+      const res = await this.forward(cred, "POST", "/v1/planning/ops", { requestId: `branch-${randomUUID()}`, op: { op: "branch.report", branch: info.branch, commit: info.commit, pushed: info.pushed, ...b } });
+      if (res.status >= 300) {
+        const e = res.body as ErrorBody;
+        throw new LocalError(e.code ?? "INTERNAL", e.message ?? `HTTP ${res.status}`);
+      }
+      return { ...info, reported: true };
+    });
     // Agents (validate_implementation): run hivelink check in the workspace and post the result to the room.
     app.post("/local/check", async (req) => {
       const ws = req.headers[WORKSPACE_HEADER];

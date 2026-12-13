@@ -75,6 +75,36 @@ function programFor(root: string): ts.Program {
   return ts.createProgram({ rootNames: fileNames, options });
 }
 
+export interface TypeError {
+  /** Line-independent identity, so the same error can be matched across merges. */
+  key: string;
+  file: string;
+  line: number;
+  code: number;
+  message: string;
+}
+
+/** Type errors in a project (compiler only; nothing is executed). Undefined when there is no TypeScript. */
+export function typeErrors(root: string): TypeError[] | undefined {
+  if (!existsSync(join(root, "tsconfig.json")) && listFiles(root).length === 0) return undefined;
+  const program = programFor(root);
+  const rootAbs = resolve(root);
+  const out: TypeError[] = [];
+  for (const d of ts.getPreEmitDiagnostics(program)) {
+    if (d.category !== ts.DiagnosticCategory.Error) continue;
+    const message = ts.flattenDiagnosticMessageText(d.messageText, " ");
+    if (!d.file || d.start === undefined) {
+      out.push({ key: `global|${d.code}|${message}`, file: "", line: 0, code: d.code, message });
+      continue;
+    }
+    const abs = resolve(d.file.fileName);
+    if (!abs.startsWith(rootAbs + sep) || abs.includes(`${sep}node_modules${sep}`)) continue;
+    const file = relative(rootAbs, abs).split(sep).join("/");
+    out.push({ key: `${file}|${d.code}|${message}`, file, line: d.file.getLineAndCharacterOfPosition(d.start).line + 1, code: d.code, message });
+  }
+  return out;
+}
+
 export interface TsResult {
   diagnostics: Diagnostic[];
   bindings: Binding[];
