@@ -74,6 +74,11 @@ Status: built and tested, awaiting the owner's review and approval before Phase 
 - Integration dashboard tab, the `get_integration_status` MCP tool, and an optional read-only GitHub workflow (`hivelink ci init`).
 - Fixed: the CLI no longer loads TypeScript for every command; the test runner is capped at 2 workers.
 - Evidence: `npm test` 171 tests, `npm run test:firebase` 35 tests (one Phase 2 emulator test failed once under load and passed on rerun), lint clean.
+## Release: hivelink 0.1.0 on npm (2026-12-15)
+- The owner published `hivelink@0.1.0` from `release/hivelink` (built with `npm run pack:release`, Apache-2.0).
+- The published shasum `7a33f48e…` matches the local tarball, and a clean install from the registry gives `hivelink --version` 0.1.0.
+- The owner's account had published a placeholder `0.0.0-stage` shortly before. `latest` points to 0.1.0.
+- Next releases need a new version: bump `VERSION` in `scripts/pack.mjs` and the CLI, daemon and MCP version constants.
 ## Architecture amendments
 
 - Amendment 1: Firebase replaces PostgreSQL and Drizzle (Phase 2).
