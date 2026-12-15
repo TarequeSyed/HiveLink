@@ -14,7 +14,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 const out = join(root, "release", "hivelink");
 const WORKSPACES = ["packages/protocol", "packages/checker", "packages/local-daemon", "packages/mcp-server", "apps/server", "apps/cli"];
 

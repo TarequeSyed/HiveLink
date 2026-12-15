@@ -55,7 +55,7 @@ describe("host registry security rules", () => {
   it("join codes: only their creator may write them, nobody can list them", async () => {
     const ada = await emuUser("ada-codes@example.test");
     const bo = await emuUser("bo-codes@example.test");
-    const entry = { serverId: SRV, roomId: "room_x", hostUid: ada.uid, expiresAt: "2099-01-01T00:00:00Z" };
+    const entry = { serverId: SRV, roomId: "room_ImeG67TWBh1plIqMBEZk", hostUid: ada.uid, expiresAt: "2099-01-01T00:00:00.000Z" };
     await expect(bo.reg.publishJoinCode(HASH, entry)).rejects.toMatchObject({ code: "FORBIDDEN" }); // bo claiming ada's uid
     await ada.reg.publishJoinCode(HASH, entry);
     expect(await bo.reg.lookupJoinCode(HASH)).toEqual(entry);
@@ -64,6 +64,57 @@ describe("host registry security rules", () => {
     const list = await fetch(`${fb.firestoreBase}/projects/${fb.projectId}/databases/(default)/documents/joinCodes`, { headers: { authorization: `Bearer ${bo.token}` } });
     expect(list.status).toBe(403);
     expect(await bo.reg.lookupJoinCode("c".repeat(64))).toBeUndefined();
+  });
+});
+
+describe("registry anti-spam rules", () => {
+  const DOCS = `projects/${fb.projectId}/databases/(default)/documents`;
+  const commit = (token: string, writes: unknown[]) =>
+    fetch(`${fb.firestoreBase}/${DOCS}:commit`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ writes }) });
+  const strings = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { stringValue: v }]));
+  const entry = (uid: string) => ({ serverId: SRV, roomId: "room_ImeG67TWBh1plIqMBEZk", hostUid: uid, expiresAt: "2099-01-01T00:00:00.000Z" });
+  const hash = (i: number) => i.toString(16).padStart(64, "0");
+
+  it(`allows ${20} registry writes per hour per account, then refuses with a clear cooldown message`, async () => {
+    const u = await emuUser("spam-limit@example.test");
+    for (let i = 1; i <= 20; i++) await u.reg.publishJoinCode(hash(i), entry(u.uid));
+    await expect(u.reg.publishJoinCode(hash(21), entry(u.uid))).rejects.toMatchObject({ code: "RATE_LIMITED", message: expect.stringMatching(/20 updates per hour/) });
+    // The rules enforce it too, not just the client: a hand-made commit that ignores the limit is refused.
+    const q = (await (await fetch(`${fb.firestoreBase}/${DOCS}/quotas/${u.uid}`, { headers: { authorization: `Bearer ${u.token}` } })).json()) as { fields: { windowStart: { timestampValue: string } }; updateTime: string };
+    const res = await commit(u.token, [
+      { update: { name: `${DOCS}/quotas/${u.uid}`, fields: { total: { integerValue: "21" }, count: { integerValue: "21" }, windowStart: q.fields.windowStart } } },
+      { update: { name: `${DOCS}/quotas/${u.uid}/used/21`, fields: strings({ target: `joinCodes/${hash(21)}` }) } },
+      { update: { name: `${DOCS}/joinCodes/${hash(21)}`, fields: strings(entry(u.uid)) } },
+    ]);
+    expect(res.status).toBe(403);
+    // Others are not affected.
+    const other = await emuUser("spam-other@example.test");
+    await other.reg.publishJoinCode(hash(99), entry(other.uid));
+  }, 120_000);
+
+  it("refuses writes that do not spend a unit, and one unit cannot cover two documents", async () => {
+    const u = await emuUser("spam-batch@example.test");
+    const direct = await fetch(`${fb.firestoreBase}/${DOCS}/joinCodes/${hash(500)}`, { method: "PATCH", headers: { authorization: `Bearer ${u.token}`, "content-type": "application/json" }, body: JSON.stringify({ fields: strings(entry(u.uid)) }) });
+    expect(direct.status).toBe(403);
+    const batch = await commit(u.token, [
+      { update: { name: `${DOCS}/quotas/${u.uid}`, fields: { total: { integerValue: "1" }, count: { integerValue: "1" } } }, updateTransforms: [{ fieldPath: "windowStart", setToServerValue: "REQUEST_TIME" }], currentDocument: { exists: false } },
+      { update: { name: `${DOCS}/quotas/${u.uid}/used/1`, fields: strings({ target: `joinCodes/${hash(501)}` }) } },
+      { update: { name: `${DOCS}/joinCodes/${hash(501)}`, fields: strings(entry(u.uid)) } },
+      { update: { name: `${DOCS}/joinCodes/${hash(502)}`, fields: strings(entry(u.uid)) } },
+    ]);
+    expect(batch.status).toBe(403);
+    // The legitimate single write still works.
+    await u.reg.publishJoinCode(hash(501), entry(u.uid));
+  });
+
+  it("refuses oversized or malformed fields and non-Google accounts", async () => {
+    const u = await emuUser("spam-fields@example.test");
+    await expect(u.reg.publishJoinCode(hash(600), { ...entry(u.uid), roomId: `room_${"x".repeat(500)}` })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(u.reg.publishJoinCode(hash(601), { ...entry(u.uid), serverId: "srv_short" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(u.reg.publishJoinCode(hash(602), { ...entry(u.uid), expiresAt: "x".repeat(1000) })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const anon = (await (await fetch(`http://${env.authHost}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ returnSecureToken: true }) })).json()) as { idToken: string; localId: string };
+    const anonReg = new Registry(fb, () => Promise.resolve(anon.idToken));
+    await expect(anonReg.publishJoinCode(hash(603), entry(anon.localId))).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 });
 

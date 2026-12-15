@@ -12,7 +12,7 @@ import { bindingKey, CredentialStore, normalizeServerUrl, type SessionCred } fro
 import { homeFiles, readJson, writeJsonAtomic } from "./files.js";
 import { findProjectConfig } from "./project.js";
 
-export const DAEMON_VERSION = "0.1.0";
+export const DAEMON_VERSION = "0.1.1";
 export const WORKSPACE_HEADER = "x-hivelink-workspace";
 
 export const DaemonInfoSchema = z.object({

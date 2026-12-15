@@ -2,39 +2,102 @@ rules_version = '2';
 // HiveLink Firestore rules.
 // - Room data written by a Firebase-backed server goes through the Admin SDK (which bypasses rules)
 //   and is never readable or writable by clients.
-// - The host registry is written by signed-in users with their own ID token:
+// - The host registry is written by signed-in Google users with their own ID token:
 //     hosts/{hostUid}/servers/{serverId}  current public URL of a host's server (only that host may write)
 //     joinCodes/{sha256(code)}            which server a code belongs to (codes themselves are never stored)
 //   Documents can only be fetched by exact path (no listing), and only by signed-in users.
+// - Rate limit (anti-spam): every registry write must spend one unit from the writer's own counter,
+//   quotas/{uid}, in the same atomic commit, and record what it spent it on in quotas/{uid}/used/{n}.
+//   A counter allows WRITES_PER_WINDOW writes per rolling window of WINDOW_MINUTES, then refuses until
+//   the window has passed (cooldown). One commit can spend exactly one unit, so batching cannot bypass it.
+//   Firebase Auth sign-ups themselves cannot be limited by rules; this limits what an account can write.
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Tunables (keep in sync with packages/local-daemon/src/registry.ts).
+    function writesPerWindow() { return 20; }
+    function windowLength() { return duration.value(60, 'm'); }
+
+    function signedIn() { return request.auth != null && request.auth.token.firebase.sign_in_provider == 'google.com'; }
+    function quotaPath(uid) { return /databases/$(database)/documents/quotas/$(uid); }
+    function isoTime(v) { return v is string && v.size() <= 40 && v.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z'); }
+    // True when this request advanced the writer's counter by one and recorded `target` as what it was spent on.
+    function spends(target) {
+      let q = quotaPath(request.auth.uid);
+      return existsAfter(q)
+        && (!exists(q) || get(q).data.total != getAfter(q).data.total)
+        && getAfter(/databases/$(database)/documents/quotas/$(request.auth.uid)/used/$(string(getAfter(q).data.total))).data.target == target;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
 
+    match /quotas/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['total', 'count', 'windowStart'])
+        && request.resource.data.total == 1
+        && request.resource.data.count == 1
+        && request.resource.data.windowStart == request.time;
+      allow update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['total', 'count', 'windowStart'])
+        && request.resource.data.total == resource.data.total + 1
+        && (
+          // Inside the window: count up to the limit.
+          (request.time < resource.data.windowStart + windowLength()
+            && request.resource.data.windowStart == resource.data.windowStart
+            && request.resource.data.count == resource.data.count + 1
+            && request.resource.data.count <= writesPerWindow())
+          ||
+          // The window has passed: start a new one.
+          (request.time >= resource.data.windowStart + windowLength()
+            && request.resource.data.windowStart == request.time
+            && request.resource.data.count == 1)
+        );
+      allow delete: if false;
+
+      // One receipt per unit spent; its id is the counter value, so each unit can be spent once.
+      match /used/{n} {
+        allow create: if signedIn() && request.auth.uid == uid
+          && existsAfter(quotaPath(uid))
+          && (!exists(quotaPath(uid)) || get(quotaPath(uid)).data.total != getAfter(quotaPath(uid)).data.total)
+          && n == string(getAfter(quotaPath(uid)).data.total)
+          && request.resource.data.keys().hasOnly(['target'])
+          && request.resource.data.target is string
+          && request.resource.data.target.size() <= 200;
+        allow delete: if signedIn() && request.auth.uid == uid;
+        allow read, update: if false;
+      }
+    }
+
     match /hosts/{hostUid}/servers/{serverId} {
-      allow get: if request.auth != null;
-      allow create, update: if request.auth != null
+      allow get: if signedIn();
+      allow create, update: if signedIn()
         && request.auth.uid == hostUid
         && serverId.matches('srv_[0-9a-f]{32}')
         && request.resource.data.keys().hasOnly(['url', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['url', 'updatedAt'])
         && request.resource.data.url is string
-        && request.resource.data.url.size() < 300
-        && request.resource.data.url.matches('https?://[^ ]+');
-      allow delete: if request.auth != null && request.auth.uid == hostUid;
+        && request.resource.data.url.size() <= 300
+        && request.resource.data.url.matches('https?://[^ ]+')
+        && isoTime(request.resource.data.updatedAt)
+        && spends('hosts/' + hostUid + '/servers/' + serverId);
+      allow delete: if signedIn() && request.auth.uid == hostUid;
     }
 
     match /joinCodes/{codeHash} {
-      allow get: if request.auth != null;
-      allow create: if request.auth != null
-        && codeHash.matches('[0-9a-f]{64}')
-        && request.resource.data.keys().hasOnly(['serverId', 'roomId', 'hostUid', 'expiresAt'])
-        && request.resource.data.hostUid == request.auth.uid;
-      allow update: if request.auth != null
-        && resource.data.hostUid == request.auth.uid
-        && request.resource.data.hostUid == request.auth.uid
-        && request.resource.data.keys().hasOnly(['serverId', 'roomId', 'hostUid', 'expiresAt']);
-      allow delete: if request.auth != null && resource.data.hostUid == request.auth.uid;
+      function validEntry() {
+        return request.resource.data.keys().hasOnly(['serverId', 'roomId', 'hostUid', 'expiresAt'])
+          && request.resource.data.keys().hasAll(['serverId', 'roomId', 'hostUid', 'expiresAt'])
+          && request.resource.data.serverId is string && request.resource.data.serverId.matches('srv_[0-9a-f]{32}')
+          && request.resource.data.roomId is string && request.resource.data.roomId.matches('room_[A-Za-z0-9_-]{6,64}')
+          && request.resource.data.hostUid == request.auth.uid
+          && isoTime(request.resource.data.expiresAt);
+      }
+      allow get: if signedIn();
+      allow create: if signedIn() && codeHash.matches('[0-9a-f]{64}') && validEntry() && spends('joinCodes/' + codeHash);
+      allow update: if signedIn() && resource.data.hostUid == request.auth.uid && validEntry() && spends('joinCodes/' + codeHash);
+      allow delete: if signedIn() && resource.data.hostUid == request.auth.uid;
     }
   }
 }
