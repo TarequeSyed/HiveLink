@@ -1,113 +1,76 @@
-# Connect Antigravity on two laptops (host mode)
+# Host mode: your laptop is the team's server
 
-One person, the **host**, runs the HiveLink server on their laptop. Teammates anywhere join over the internet through a tunnel. Tested on Windows with automated tests that simulate the tunnel. The real Cloudflare or ngrok tunnel and a real second laptop have **not** been tested yet.
+One person, the **host**, runs the HiveLink server on their laptop. Teammates anywhere join over the internet through a tunnel. Room data stays on the host's laptop.
+
+Tested: on Windows with a real Cloudflare quick tunnel and a second Windows laptop in another location, with real Google sign-in (2026-12-12; see `docs/PROGRESS.md`). macOS and Linux run in CI only (see `docs/STATUS.md`).
 
 ## 1. On every laptop (one time)
 
-1. Install **Git**, **Node.js 22 or newer**, and **Antigravity**.
-2. Get the HiveLink code. It has not been published or pushed anywhere yet, so copy the `HiveLink` folder to the other laptop (for example as a zip, without `node_modules`). Or push it yourself to a private Git repository and clone it.
-3. Build it:
+Install **Git**, **Node.js 22 or newer**, and **Antigravity**. Then:
 
-   ```powershell
-   cd <path>\HiveLink
-   npm install
-   npm run build
-   ```
+```sh
+npm install -g hivelink
+hivelink --version
+hivelink login            # Google sign-in in the browser
+hivelink setup antigravity
+```
 
-4. Make a `hivelink` command for the current terminal:
+`setup antigravity` adds one `hivelink` entry to Antigravity's MCP settings (writing a backup first) and installs the HiveLink plugin. Reload the Antigravity windows afterwards.
 
-   ```powershell
-   # Windows PowerShell (add it to your $PROFILE to keep it)
-   function hivelink { node "<path>\HiveLink\apps\cli\dist\bin.js" @args }
-   ```
-
-   ```bash
-   # macOS / Linux (untested)
-   alias hivelink='node <path>/HiveLink/apps/cli/dist/bin.js'
-   ```
-
-5. Have a clone of **your hackathon project's** Git repository, the same repository on both laptops (HTTPS or SSH clones both work).
+Want to see it work first, with no team? Run `hivelink demo`. It takes about 15 seconds and needs only Git.
 
 ## 2. Host
 
 1. Install a tunnel client. Cloudflare needs no account:
-
    ```powershell
-   winget install --id Cloudflare.cloudflared
+   winget install --id Cloudflare.cloudflared     # macOS: brew install cloudflared
    ```
-
-   (Or ngrok: install it and run `ngrok config add-authtoken <token>` with a free account. It gives a fixed URL.)
-2. In your project clone:
-
-   ```powershell
-   cd <your project clone>
-   hivelink host --room "My Project" --name Ada --tunnel cloudflare
+   Open a new terminal afterwards, so `cloudflared` is on the PATH.
+2. In your project folder:
+   ```sh
+   hivelink host --room "My Project" --tunnel cloudflare
    ```
-
-3. Wait until it prints:
-
-   ```
-   Public URL:  https://something.trycloudflare.com (reachable)
-   Send your teammates this command ...
-     hivelink join "https://something.trycloudflare.com/join#ABCDE-FGHJK" --name <their name>
-   ```
-
-4. Send that command to your teammates (chat, Discord and so on). The code expires after 4 hours and allows 10 joins. **Keep this window open and the laptop awake.**
+   Add `--no-repo` if the folder is not a Git repository. Each folder holds one room: to host a different room, use a different folder.
+3. It prints a join link such as `https://something.trycloudflare.com/join#ABCDE-FGHJK`. Send it to your teammates. The code expires after 4 hours and allows 10 joins.
+4. **Keep this window open and the laptop awake.**
+5. Open the dashboard in a second terminal: `hivelink dashboard`.
 
 ## 3. Teammate
 
 In your clone of the same project:
-
-```powershell
-cd <your project clone>
-hivelink join "https://something.trycloudflare.com/join#ABCDE-FGHJK" --name Bo
+```sh
+hivelink join "https://something.trycloudflare.com/join#ABCDE-FGHJK"
 hivelink status
 ```
+With Google sign-in, joining with just the code (`hivelink join ABCDE-FGHJK`) also works, once the owner has published the Firestore rules.
 
-`status` should list both people and show `online` for this machine.
+## 4. Try it in Antigravity
 
-## 4. Connect Antigravity (both laptops)
-
-```powershell
-hivelink setup antigravity
-```
-
-This adds one `hivelink` entry to Antigravity's MCP settings (a backup of the old file is written first) and installs the HiveLink plugin if the Antigravity CLI is present. Then **reload the Antigravity window** and open your project folder.
-
-Try it with one short prompt on each laptop (approve the HiveLink tool when Antigravity asks):
-
-- Host: `Using the hivelink MCP server, call publish_decision with title "IDs are strings" and body "userId is a string everywhere".`
-- Teammate: `Using the hivelink MCP server, call get_project_context and list the decisions.`
-
-The teammate's agent should list the host's decision. New conversations also receive recent shared items automatically through the plugin's hook.
+Approve the HiveLink tools when Antigravity asks.
+- Host: `Using HiveLink, propose a User contract with userId (string), email and role (admin | student | teacher), produced by api and consumed by web.`
+- Teammate: `Using HiveLink, list the contracts under review and acknowledge the User contract for web.`
+- Host: approve it in the dashboard (Contracts tab), then: `Create a HiveLink task "Users API" that builds on the approved User contract, and claim it.`
 
 ## If something changes
 
 | Situation | What to do |
 |---|---|
-| Host closes the window or the laptop restarts | Host runs `hivelink host --tunnel cloudflare` again in the same clone (no `--room`). The room and its history are kept. |
-| The tunnel URL changed (Cloudflare gives a new one each start) | Host sends the new link. Teammates run `hivelink reconnect --server "<new link>"`. HiveLink checks that it is the same server before sending any credentials. |
-| A new teammate | Host runs `hivelink invite` in another terminal and sends `hivelink join "<public url>/join#<code>"`. |
-| Teammate wants to leave or come back | `hivelink leave`. To come back: a new invite, then `hivelink join`. |
-| Check the connection | `hivelink status`, `hivelink daemon status`. Hook activity: `<project>\.hivelink\hook.log`. |
+| The host's window closes or the laptop restarts | Run `hivelink host --tunnel cloudflare` again in the same folder, without `--room`. The room and its history are kept. |
+| The tunnel URL changed (Cloudflare gives a new one each start) | Teammates run `hivelink reconnect`, or `hivelink reconnect --server "<new link>"`. HiveLink checks it is the same server before sending any credentials. |
+| "Another HiveLink server (pid …) is using …" | An old host is still running. Close it, or wait about 20 seconds after a crash. |
+| A new teammate | `hivelink invite`, then send the printed link. |
+| Leave or come back | `hivelink leave`; to come back, a new invite and `hivelink join`. |
+| Check the connection | `hivelink status`, `hivelink daemon status`. |
 
 ## Good to know
-
-- **Where data lives:** room data is stored only on the host's laptop (`%USERPROFILE%\.hivelink\host`). Nobody else keeps a full copy yet. Handover to another teammate is planned, not built.
+- **Where data lives:** only on the host's laptop (`~/.hivelink/host`). Handover to another teammate and encrypted backup are planned, not built.
 - **When the host is offline:** teammates' agents keep their last data and cannot send anything until the host is back.
-- **What is shared:** the tunnel provider (Cloudflare or ngrok) can see the traffic. Do not put passwords or keys in shared messages (HiveLink also redacts common secret formats).
-- **Identity:** at this step, a person is "whoever used a valid invite", with a display name. Verified Google sign-in is the next step.
-- **Two people on one laptop:** each needs a separate `HIVELINK_HOME`. The Antigravity MCP setting is per laptop, so this is not a normal setup.
+- **What is shared:** the tunnel provider can see the traffic. Don't put passwords or keys in shared messages; HiveLink also redacts common secret formats.
 
 ## Undo everything
-
-```powershell
+```sh
 hivelink setup antigravity --remove
 hivelink daemon stop
-# optional: delete %USERPROFILE%\.hivelink (credentials, host data)
+npm uninstall -g hivelink
+# optional: delete ~/.hivelink (credentials and host data)
 ```
-
-## With Google sign-in (after the owner configures Firebase)
-
-Everyone runs `hivelink login` once (it opens the browser). The host runs `hivelink host --room "My Project" --tunnel cloudflare`, and teammates join with only the code: `hivelink join ABCDE-FGHJK`. If the host's address changes, teammates just run `hivelink reconnect`. Setup: `docs/firebase-setup.md`.
-

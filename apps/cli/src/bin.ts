@@ -736,6 +736,17 @@ hooks
     }),
   );
 
+program
+  .command("demo")
+  .description("2-minute offline demo on a throwaway repository: contract check catches drift, integrate tells conflicts from interface mismatches. Needs only Git.")
+  .option("--keep", "keep the demo repository for inspection")
+  .action((o: { keep?: boolean }) =>
+    run(async () => {
+      const { runDemo } = await import("./demo.js");
+      process.exitCode = await runDemo({ keep: Boolean(o.keep), print: out });
+    }),
+  );
+
 const collect = (v: string, prev: string[] = []) => [...prev, v];
 program
   .command("integrate [branches...]")

@@ -19,7 +19,7 @@ Requires Node.js 22 or newer and Git.
 
 ```sh
 npm install -g hivelink
-hivelink --version
+hivelink demo        # 2-minute offline demo: contract drift caught, branches that don't fit caught
 ```
 
 ## Quick start

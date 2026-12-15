@@ -140,8 +140,8 @@ jobs:
         run: if [ -f package-lock.json ]; then npm ci --ignore-scripts; fi
       - name: Type check
         run: if [ -f tsconfig.json ]; then npx --no-install tsc --noEmit; fi
-      # Until the HiveLink CLI is published (Phase 7), install it from a release tarball or a checkout:
-      #   npm install -g ./hivelink-cli.tgz
+      - name: Install HiveLink
+        run: npm install -g hivelink --ignore-scripts
       - name: Contracts (committed hivelink.contracts.json; no room access needed)
         run: hivelink check --offline --strict --no-report
 `;

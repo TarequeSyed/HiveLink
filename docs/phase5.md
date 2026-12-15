@@ -1,5 +1,7 @@
 # Phase 5: Contract enforcement
 
+> **Update (0.1.1):** the CLI is published on npm, and the generated workflow now installs it with `npm install -g hivelink --ignore-scripts`. Current tested status: `docs/STATUS.md`.
+
 Decisions: `docs/adr/0007-contract-enforcement.md`.
 
 ## What it does

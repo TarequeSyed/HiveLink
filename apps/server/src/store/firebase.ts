@@ -83,6 +83,13 @@ export const newUsageCounters = (): UsageCounters => ({
 type Pending = StoredEvent[];
 
 /**
+ * Every room change goes through one transaction on the room document, so simultaneous writers retry.
+ * Firestore's default of 5 attempts gave up under bursts (seen with 12 concurrent writes on a loaded
+ * machine). Retries back off exponentially, so 25 attempts covers bursts without hammering the database.
+ */
+const ROOM_TX_ATTEMPTS = 25;
+
+/**
  * Firebase Store. Durable state lives in Cloud Firestore, presence in the
  * Realtime Database. All access is server-side through the Admin SDK; security
  * rules deny every client. Layout:
@@ -164,7 +171,7 @@ export class FirebaseStore implements Store {
         this.usage.firestoreWrites++;
       }
       return out;
-    });
+    }, { maxAttempts: ROOM_TX_ATTEMPTS });
     this.emit(roomId, pending);
     return result;
   }
